@@ -44,6 +44,9 @@ class Hello(
     @ProtoNumber(3) val protocolMax: Int,
     @ProtoNumber(4) val services: List<ServiceVersion> = emptyList(),
     @ProtoNumber(5) val device: DeviceInfo? = null,
+    /** The phone app: the oldest and the newest SecondOS it knows, for the watch's version messages (watch SPEC §3.3). */
+    @ProtoNumber(6) val systemMin: String? = null,
+    @ProtoNumber(7) val systemMax: String? = null,
 ) : Message
 
 @Serializable
@@ -232,7 +235,18 @@ object Codec {
     /** The message in [frame], or null for one this build doesn't know (answer it with [Unsupported]). */
     fun decode(frame: Frame): Message? {
         val entry = byNumber[frame.service to frame.type] ?: return null
-        return protoBuf.decodeFromByteArray(entry.serializer, frame.body)
+        return parse { protoBuf.decodeFromByteArray(entry.serializer, frame.body) }
+    }
+
+    /** A message that doesn't parse is the peer's protocol error, one kind of exception for every caller. */
+    private inline fun <T> parse(block: () -> T): T = try {
+        block()
+    } catch (e: kotlinx.serialization.SerializationException) {
+        throw MalformedMessage("Bad message", e)
+    } catch (e: IllegalArgumentException) {
+        throw MalformedMessage("Bad message", e)
+    } catch (e: IndexOutOfBoundsException) {
+        throw MalformedMessage("Bad message", e)
     }
 
     // ---- Frames inside one Noise message: varint length, then the frame ----
@@ -253,7 +267,7 @@ object Codec {
         while (offset < data.size) {
             val (length, next) = readVarint(data, offset)
             if (length < 0 || length > data.size - next) throw MalformedMessage("Frame length out of range")
-            frames += protoBuf.decodeFromByteArray(Frame.serializer(), data.copyOfRange(next, next + length.toInt()))
+            frames += parse { protoBuf.decodeFromByteArray(Frame.serializer(), data.copyOfRange(next, next + length.toInt())) }
             offset = next + length.toInt()
         }
         return frames

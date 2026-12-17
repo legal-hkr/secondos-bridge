@@ -25,14 +25,22 @@ enum class NoisePattern(
 class CipherState internal constructor(private var key: ByteArray?) {
     private var nonce = 0L
 
-    internal val hasKey: Boolean get() = key != null
+    /** Destroyed: every use fails, never passes data through as a keyless state does (review, 17 Dec 2026). */
+    private var destroyed = false
 
+    internal val hasKey: Boolean @Synchronized get() = key != null
+
+    /** Without a key (only early in a handshake) Noise passes the data through as it is. */
+    @Synchronized
     fun encrypt(ad: ByteArray, plaintext: ByteArray): ByteArray {
+        if (destroyed) throw CryptoFailure("Cipher destroyed")
         val k = key ?: return plaintext
         return Suite.encrypt(k, nextNonce(), ad, plaintext)
     }
 
+    @Synchronized
     fun decrypt(ad: ByteArray, ciphertext: ByteArray): ByteArray {
+        if (destroyed) throw CryptoFailure("Cipher destroyed")
         val k = key ?: return ciphertext
         // The nonce moves on only after a message decrypts: a forged one doesn't desynchronize the stream.
         val plaintext = Suite.decrypt(k, nonce, ad, ciphertext)
@@ -47,7 +55,9 @@ class CipherState internal constructor(private var key: ByteArray?) {
     }
 
     /** Overwrites the key; the state is unusable afterwards. */
+    @Synchronized
     fun destroy() {
+        destroyed = true
         key?.fill(0)
         key = null
     }
@@ -64,7 +74,14 @@ internal class SymmetricState(protocolName: String) {
 
     fun mixKey(ikm: ByteArray) {
         val (ck, k) = Suite.noiseHkdf(chainingKey, ikm, 2)
+        replace(ck, k)
+    }
+
+    /** The new chaining key and cipher; the old ones are overwritten, not left for the collector. */
+    private fun replace(ck: ByteArray, k: ByteArray) {
+        chainingKey.fill(0)
         chainingKey = ck
+        cipher.destroy()
         cipher = CipherState(k)
     }
 
@@ -74,9 +91,8 @@ internal class SymmetricState(protocolName: String) {
 
     fun mixKeyAndHash(ikm: ByteArray) {
         val (ck, h, k) = Suite.noiseHkdf(chainingKey, ikm, 3)
-        chainingKey = ck
         mixHash(h)
-        cipher = CipherState(k)
+        replace(ck, k)
     }
 
     fun encryptAndHash(plaintext: ByteArray): ByteArray = cipher.encrypt(hash, plaintext).also { mixHash(it) }
@@ -85,8 +101,13 @@ internal class SymmetricState(protocolName: String) {
 
     fun split(): Pair<CipherState, CipherState> {
         val (k1, k2) = Suite.noiseHkdf(chainingKey, ByteArray(0), 2)
-        chainingKey.fill(0)
+        destroy()
         return CipherState(k1) to CipherState(k2)
+    }
+
+    fun destroy() {
+        chainingKey.fill(0)
+        cipher.destroy()
     }
 }
 
@@ -210,11 +231,22 @@ class HandshakeState internal constructor(
         shared.fill(0)
     }
 
+    /**
+     * Overwrites what the handshake holds: the ephemeral key, the psk, the symmetric state. After [split], or when the
+     * handshake fails; the handshake is unusable afterwards.
+     */
+    fun destroy() {
+        localEphemeral?.destroy()
+        psk?.fill(0)
+        symmetric.destroy()
+    }
+
     /** After the last message: the transport ciphers, in this side's directions. */
     fun split(): NoiseTransport {
         check(isComplete) { "Handshake not finished" }
         val (c1, c2) = symmetric.split()
         localEphemeral?.destroy()
+        psk?.fill(0)
         val rs = remoteStaticKey ?: throw CryptoFailure("No remote static key")
         return if (initiator) NoiseTransport(c1, c2, symmetric.hash, rs) else NoiseTransport(c2, c1, symmetric.hash, rs)
     }

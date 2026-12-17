@@ -14,18 +14,35 @@ import java.security.SecureRandom
 class CryptoFailure(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** An X25519 key pair; [privateKey] never leaves the device except wrapped by the platform's key store. */
-class KeyPair(val privateKey: ByteArray, val publicKey: ByteArray) {
+class KeyPair(privateKey: ByteArray, val publicKey: ByteArray) {
+    private val secret = privateKey
+
+    @Volatile private var destroyed = false
+
     init {
         require(privateKey.size == X25519.SCALAR_SIZE && publicKey.size == X25519.POINT_SIZE)
     }
 
+    /**
+     * The private key. A destroyed pair fails closed: a zeroed X25519 scalar clamps to a public constant, so its
+     * agreements would be computable by anyone (review, 17 Dec 2026).
+     */
+    val privateKey: ByteArray
+        get() {
+            if (destroyed) throw CryptoFailure("Key destroyed")
+            return secret
+        }
+
     /** Overwrites the private key; the pair is unusable afterwards. */
-    fun destroy() = privateKey.fill(0)
+    fun destroy() {
+        destroyed = true
+        secret.fill(0)
+    }
 
     companion object {
         fun generate(random: SecureRandom): KeyPair {
             val private = ByteArray(X25519.SCALAR_SIZE).also { X25519.generatePrivateKey(random, it) }
-            return fromPrivate(private)
+            return fromPrivate(private).also { private.fill(0) }
         }
 
         fun fromPrivate(privateKey: ByteArray): KeyPair {

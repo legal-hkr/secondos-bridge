@@ -12,12 +12,14 @@ sealed interface Agreement {
 }
 
 object Negotiation {
-    fun localHello(device: DeviceInfo, services: List<Service>) = Hello(
+    fun localHello(device: DeviceInfo, services: List<Service>, systemMin: String? = null, systemMax: String? = null) = Hello(
         coreVersion = Versions.CORE,
         protocolMin = Versions.PROTOCOL_MIN,
         protocolMax = Versions.PROTOCOL_MAX,
         services = services.map { ServiceVersion(it.id, it.version) },
         device = device,
+        systemMin = systemMin,
+        systemMax = systemMax,
     )
 
     fun agree(local: Hello, remote: Hello): Agreement {

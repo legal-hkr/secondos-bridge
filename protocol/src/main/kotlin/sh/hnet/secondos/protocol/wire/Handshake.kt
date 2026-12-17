@@ -36,7 +36,11 @@ enum class OpenMode(val code: Int) {
 
 /** The watch's refusal, instead of its next message. Unauthenticated: a hint for the UI, never a security decision. */
 @Serializable
-data class Refusal(@ProtoNumber(1) val reason: Int) {
+data class Refusal(
+    @ProtoNumber(1) val reason: Int,
+    /** With [RefusalReason.WRONG_CODE]: the typed code's attempts left (SPEC §4.3). */
+    @ProtoNumber(2) val attemptsLeft: Int? = null,
+) {
     val refusalReason: RefusalReason get() = RefusalReason.of(reason)
 }
 

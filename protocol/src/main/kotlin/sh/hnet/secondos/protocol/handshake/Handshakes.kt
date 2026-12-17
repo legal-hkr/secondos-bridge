@@ -25,7 +25,7 @@ import sh.hnet.secondos.protocol.wire.Versions
 import java.security.SecureRandom
 
 /** The watch refused, before any key was agreed (LOGIKA-2 §3). */
-class HandshakeRefused(val reason: RefusalReason) : Exception("Refused: $reason")
+class HandshakeRefused(val reason: RefusalReason, val attemptsLeft: Int? = null) : Exception("Refused: $reason")
 
 /**
  * The frames before the encrypted channel: one kind byte, then the message. The fixed core (LOGIKA-2 §5): these
@@ -54,7 +54,7 @@ internal object PreFrame {
         val frame = channel.receive()
         return when (kind(frame)) {
             expected -> frame
-            REFUSAL -> throw HandshakeRefused(decode(frame, Refusal.serializer()).refusalReason)
+            REFUSAL -> decode(frame, Refusal.serializer()).let { throw HandshakeRefused(it.refusalReason, it.attemptsLeft) }
             else -> throw MalformedMessage("Unexpected handshake frame ${kind(frame)}")
         }
     }
@@ -70,15 +70,24 @@ private fun sendNoise(channel: FrameChannel, data: ByteArray) = channel.send(Pre
 
 private fun receiveNoise(channel: FrameChannel): ByteArray = PreFrame.decode(PreFrame.expect(channel, PreFrame.NOISE), NoiseMessage.serializer()).data
 
+/** Runs [block] on a handshake; a failure overwrites its secrets before going on (review, 17 Dec 2026). */
+private inline fun <T> HandshakeState.guarded(block: (HandshakeState) -> T): T = try {
+    block(this)
+} catch (e: Throwable) {
+    destroy()
+    throw e
+}
+
 /** The phone's side: it always opens the channel (LOGIKA-2 §3, §4). */
 object PhoneHandshake {
     /** A paired phone's session: Noise KK with both static keys known. */
     fun session(channel: FrameChannel, phone: KeyPair, watchStatic: ByteArray, random: SecureRandom): SecureChannel {
         val open = sendOpen(channel, Open(Versions.CORE, OpenMode.SESSION.code))
-        val noise = HandshakeState(NoisePattern.KK, true, prologue(open), phone, watchStatic, null, random)
-        sendNoise(channel, noise.writeMessage())
-        noise.readMessage(receiveNoise(channel))
-        return SecureChannel(channel, noise.split())
+        return HandshakeState(NoisePattern.KK, true, prologue(open), phone, watchStatic, null, random).guarded { noise ->
+            sendNoise(channel, noise.writeMessage())
+            noise.readMessage(receiveNoise(channel))
+            SecureChannel(channel, noise.split())
+        }
     }
 
     /**
@@ -88,10 +97,11 @@ object PhoneHandshake {
      */
     fun pairWithQr(channel: FrameChannel, phone: KeyPair, qr: QrPayload, random: SecureRandom): SecureChannel {
         val open = sendOpen(channel, Open(Versions.CORE, OpenMode.PAIR_QR.code, qr.tag))
-        val noise = HandshakeState(NoisePattern.IK_PSK2, true, prologue(open), phone, qr.watchPublicKey, qr.psk(), random)
-        sendNoise(channel, noise.writeMessage())
-        noise.readMessage(receiveNoise(channel))
-        return SecureChannel(channel, noise.split())
+        return HandshakeState(NoisePattern.IK_PSK2, true, prologue(open), phone, qr.watchPublicKey, qr.psk(), random).guarded { noise ->
+            sendNoise(channel, noise.writeMessage())
+            noise.readMessage(receiveNoise(channel))
+            SecureChannel(channel, noise.split())
+        }
     }
 
     /** Pairing from a typed code: J-PAKE proves both know the code, then Noise XXpsk3 exchanges the static keys. */
@@ -112,15 +122,24 @@ object PhoneHandshake {
         // A wrong code: the watch refuses here (WRONG_CODE or TOO_MANY_ATTEMPTS).
         pake.receiveRound3(receive().round3 ?: throw MalformedMessage("No round 3"))
 
-        val noise = HandshakeState(NoisePattern.XX_PSK3, true, prologue(open, transcript.toByteArray()), phone, null, pake.psk(), random)
-        sendNoise(channel, noise.writeMessage())
-        noise.readMessage(receiveNoise(channel))
-        sendNoise(channel, noise.writeMessage())
-        return SecureChannel(channel, noise.split())
+        return HandshakeState(NoisePattern.XX_PSK3, true, prologue(open, transcript.toByteArray()), phone, null, pake.psk(), random).guarded { noise ->
+            sendNoise(channel, noise.writeMessage())
+            noise.readMessage(receiveNoise(channel))
+            sendNoise(channel, noise.writeMessage())
+            SecureChannel(channel, noise.split())
+        }
     }
 
     private fun sendOpen(channel: FrameChannel, open: Open): ByteArray =
         PreFrame.encode(PreFrame.OPEN, Open.serializer(), open).also { channel.send(it) }
+}
+
+/** One attempt with the typed code, reserved before the code is checked (the limit holds for parallel channels). */
+interface CodeAttempt {
+    val code: String
+
+    /** The guess was wrong: the attempts left with this code; 0 when they are used up (the watch shows a new code). */
+    fun failed(): Int
 }
 
 /** What the watch knows while accepting a channel; the bridge implements it over its key store and pairing screen. */
@@ -133,15 +152,23 @@ interface WatchPairingState {
     /** The QR code on screen now, or null when no pairing screen is open. */
     val qrOffer: QrPayload?
 
-    /** The typed code on screen now (the same screen as [qrOffer]), or null. */
-    val numericCode: String?
+    /** One pairing handshake at a time (review, 17 Dec 2026): false refuses another with BUSY. Ended by [endPairing]. */
+    fun beginPairing(): Boolean
 
-    /** A wrong typed code; true when the attempts are used up (the watch shows a new code). */
-    fun onWrongCode(): Boolean
+    fun endPairing()
+
+    /** Takes one attempt of the typed code on screen now; null when none is shown. */
+    fun reserveCodeAttempt(): CodeAttempt?
 }
 
-/** A channel the watch accepted. In the pairing modes the phone is new: [phoneStatic] is to be stored. */
-class Accepted(val mode: OpenMode, val channel: SecureChannel, val phoneStatic: ByteArray, val firstFrames: List<Frame>)
+/** The phone's QR secret didn't check out: its first encrypted message failed (the watch shows a new code). */
+class PairingSecretFailed(cause: Throwable) : Exception("The pairing secret didn't match", cause)
+
+/**
+ * A channel the watch accepted. In the pairing modes the phone is new: [phoneStatic] is to be stored, and [offer] –
+ * the [QrPayload] or the [CodeAttempt] it paired with – lets the watch commit it only while that offer is current.
+ */
+class Accepted(val mode: OpenMode, val channel: SecureChannel, val phoneStatic: ByteArray, val firstFrames: List<Frame>, val offer: Any? = null)
 
 /** The watch's side: it answers the phone's [Open]. */
 object WatchHandshake {
@@ -151,45 +178,57 @@ object WatchHandshake {
         if (open.coreVersion != Versions.CORE) refuse(channel, RefusalReason.CORE_VERSION)
         return when (open.openMode) {
             OpenMode.SESSION -> session(channel, state, openFrame, random)
-            OpenMode.PAIR_QR -> pairWithQr(channel, state, open, openFrame, random)
-            OpenMode.PAIR_CODE -> pairWithCode(channel, state, openFrame, random)
+            OpenMode.PAIR_QR, OpenMode.PAIR_CODE -> {
+                if (state.phoneStatic != null) refuse(channel, RefusalReason.HAS_PHONE)
+                if (!state.beginPairing()) refuse(channel, RefusalReason.BUSY)
+                try {
+                    if (open.openMode == OpenMode.PAIR_QR) pairWithQr(channel, state, open, openFrame, random) else pairWithCode(channel, state, openFrame, random)
+                } finally {
+                    state.endPairing()
+                }
+            }
             OpenMode.UNKNOWN -> throw MalformedMessage("Unknown open mode ${open.mode}")
         }
     }
 
     private fun session(channel: FrameChannel, state: WatchPairingState, openFrame: ByteArray, random: SecureRandom): Accepted {
         val phone = state.phoneStatic ?: refuse(channel, RefusalReason.NOT_PAIRED)
-        val noise = HandshakeState(NoisePattern.KK, false, prologue(openFrame), state.staticKey, phone, null, random)
-        try {
-            // KK's first message proves the phone's static key (ss): a forgotten phone fails here.
-            noise.readMessage(receiveNoise(channel))
-        } catch (e: CryptoFailure) {
-            refuse(channel, RefusalReason.NOT_PAIRED, e)
+        return HandshakeState(NoisePattern.KK, false, prologue(openFrame), state.staticKey, phone, null, random).guarded { noise ->
+            try {
+                // KK's first message proves the phone's static key (ss): a forgotten phone fails here.
+                noise.readMessage(receiveNoise(channel))
+            } catch (e: CryptoFailure) {
+                refuse(channel, RefusalReason.NOT_PAIRED, e)
+            }
+            sendNoise(channel, noise.writeMessage())
+            Accepted(OpenMode.SESSION, SecureChannel(channel, noise.split()), phone, emptyList())
         }
-        sendNoise(channel, noise.writeMessage())
-        return Accepted(OpenMode.SESSION, SecureChannel(channel, noise.split()), phone, emptyList())
     }
 
     private fun pairWithQr(channel: FrameChannel, state: WatchPairingState, open: Open, openFrame: ByteArray, random: SecureRandom): Accepted {
-        if (state.phoneStatic != null) refuse(channel, RefusalReason.HAS_PHONE)
         val offer = state.qrOffer
         val tag = open.tag
         if (offer == null || tag == null || !constantTimeEquals(offer.tag, tag)) refuse(channel, RefusalReason.CODE_EXPIRED)
-        val noise = HandshakeState(NoisePattern.IK_PSK2, false, prologue(openFrame), state.staticKey, null, offer.psk(), random)
-        noise.readMessage(receiveNoise(channel))
-        sendNoise(channel, noise.writeMessage())
-        val secure = SecureChannel(channel, noise.split())
+        val secure = HandshakeState(NoisePattern.IK_PSK2, false, prologue(openFrame), state.staticKey, null, offer.psk(), random).guarded { noise ->
+            noise.readMessage(receiveNoise(channel))
+            sendNoise(channel, noise.writeMessage())
+            SecureChannel(channel, noise.split())
+        }
         // IKpsk2 mixes the psk into the watch's message: only the phone's first encrypted message proves it knew the
         // secret. Until it decrypts, nothing is stored.
-        val first = secure.receive()
-        return Accepted(OpenMode.PAIR_QR, secure, secure.remoteStatic, first)
+        val first = try {
+            secure.receive()
+        } catch (e: CryptoFailure) {
+            throw PairingSecretFailed(e)
+        }
+        return Accepted(OpenMode.PAIR_QR, secure, secure.remoteStatic, first, offer)
     }
 
     private fun pairWithCode(channel: FrameChannel, state: WatchPairingState, openFrame: ByteArray, random: SecureRandom): Accepted {
-        if (state.phoneStatic != null) refuse(channel, RefusalReason.HAS_PHONE)
-        val code = state.numericCode ?: refuse(channel, RefusalReason.CODE_EXPIRED)
+        // The attempt is taken before anything is checked: parallel channels can't guess more often than the limit
+        val attempt = state.reserveCodeAttempt() ?: refuse(channel, RefusalReason.CODE_EXPIRED)
         val transcript = java.io.ByteArrayOutputStream()
-        val pake = CodePake(isPhone = false, code = code, random = random)
+        val pake = CodePake(isPhone = false, code = attempt.code, random = random)
 
         fun send(message: PakeMessage) = PreFrame.encode(PreFrame.PAKE, PakeMessage.serializer(), message).also { transcript.write(it); channel.send(it) }
         fun receive(): PakeMessage = PreFrame.expect(channel, PreFrame.PAKE).let { transcript.write(it); PreFrame.decode(it, PakeMessage.serializer()) }
@@ -201,25 +240,27 @@ object WatchHandshake {
             pake.receiveRound2(phone2.round2 ?: throw MalformedMessage("No round 2"))
             pake.receiveRound3(phone2.round3 ?: throw MalformedMessage("No round 3"))
         } catch (e: CryptoFailure) {
-            // The usual cause: a different code. Each failure costs one of the code's attempts.
-            refuse(channel, if (state.onWrongCode()) RefusalReason.TOO_MANY_ATTEMPTS else RefusalReason.WRONG_CODE, e)
+            // The usual cause: a different code. The attempt was taken already.
+            val left = attempt.failed()
+            if (left <= 0) refuse(channel, RefusalReason.TOO_MANY_ATTEMPTS, e) else refuse(channel, RefusalReason.WRONG_CODE, e, left)
         }
         send(PakeMessage(round3 = pake.round3()))
 
-        val noise = HandshakeState(NoisePattern.XX_PSK3, false, prologue(openFrame, transcript.toByteArray()), state.staticKey, null, pake.psk(), random)
-        noise.readMessage(receiveNoise(channel))
-        sendNoise(channel, noise.writeMessage())
-        noise.readMessage(receiveNoise(channel))
-        val secure = SecureChannel(channel, noise.split())
-        return Accepted(OpenMode.PAIR_CODE, secure, secure.remoteStatic, emptyList())
+        val secure = HandshakeState(NoisePattern.XX_PSK3, false, prologue(openFrame, transcript.toByteArray()), state.staticKey, null, pake.psk(), random).guarded { noise ->
+            noise.readMessage(receiveNoise(channel))
+            sendNoise(channel, noise.writeMessage())
+            noise.readMessage(receiveNoise(channel))
+            SecureChannel(channel, noise.split())
+        }
+        return Accepted(OpenMode.PAIR_CODE, secure, secure.remoteStatic, emptyList(), attempt)
     }
 
-    private fun refuse(channel: FrameChannel, reason: RefusalReason, cause: Throwable? = null): Nothing {
+    private fun refuse(channel: FrameChannel, reason: RefusalReason, cause: Throwable? = null, attemptsLeft: Int? = null): Nothing {
         try {
-            channel.send(PreFrame.encode(PreFrame.REFUSAL, Refusal.serializer(), Refusal(reason.code)))
+            channel.send(PreFrame.encode(PreFrame.REFUSAL, Refusal.serializer(), Refusal(reason.code, attemptsLeft)))
         } catch (_: java.io.IOException) {
             // The phone is gone already; the refusal was only a hint.
         }
-        throw HandshakeRefused(reason).also { if (cause != null) it.initCause(cause) }
+        throw HandshakeRefused(reason, attemptsLeft).also { if (cause != null) it.initCause(cause) }
     }
 }

@@ -8,6 +8,7 @@ import org.junit.Test
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
 import sh.hnet.secondos.protocol.crypto.KeyPair
 import sh.hnet.secondos.protocol.handshake.Accepted
+import sh.hnet.secondos.protocol.handshake.CodeAttempt
 import sh.hnet.secondos.protocol.handshake.HandshakeRefused
 import sh.hnet.secondos.protocol.handshake.PhoneHandshake
 import sh.hnet.secondos.protocol.handshake.WatchHandshake
@@ -45,10 +46,25 @@ class HandshakeTest {
         override val staticKey: KeyPair,
         override val phoneStatic: ByteArray? = null,
         override val qrOffer: QrPayload? = null,
-        override val numericCode: String? = null,
+        private val numericCode: String? = null,
     ) : WatchPairingState {
         var wrongCodes = 0
-        override fun onWrongCode(): Boolean = ++wrongCodes >= 3
+        var reserved = 0
+        var pairing = false
+
+        override fun beginPairing(): Boolean = synchronized(this) { if (pairing) false else true.also { pairing = true } }
+
+        override fun endPairing() = synchronized(this) { pairing = false }
+
+        override fun reserveCodeAttempt(): CodeAttempt? = synchronized(this) {
+            val code = numericCode ?: return null
+            if (reserved >= 3) return null
+            reserved++
+            object : CodeAttempt {
+                override val code = code
+                override fun failed(): Int = synchronized(this@State) { 3 - ++wrongCodes }
+            }
+        }
     }
 
     /** Two ends of an in-memory channel; frames pass through the real stream framing. */
@@ -126,9 +142,40 @@ class HandshakeTest {
 
     @Test fun aWrongTypedCodeIsRefusedAndCounted() {
         val state = State(watchKey, numericCode = "482913075")
-        repeat(2) { assertRefused(RefusalReason.WRONG_CODE) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "482913076", random) }, state) } }
+        for (left in listOf(2, 1)) {
+            val refused = assertRefused(RefusalReason.WRONG_CODE) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "482913076", random) }, state) }
+            assertEquals(left, refused.attemptsLeft)
+        }
         assertRefused(RefusalReason.TOO_MANY_ATTEMPTS) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "000000000", random) }, state) }
         assertEquals(3, state.wrongCodes)
+    }
+
+    @Test fun aFourthTypedCodeIsRefusedWithoutAGuess() {
+        val state = State(watchKey, numericCode = "482913075")
+        repeat(3) {
+            try {
+                connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "000000000", random) }, state)
+            } catch (_: HandshakeRefused) {
+            }
+        }
+        // The code's attempts are taken: a fourth try, even with the right code, gets no check at all
+        assertRefused(RefusalReason.CODE_EXPIRED) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "482913075", random) }, state) }
+    }
+
+    @Test fun aSecondPairingAtOnceIsBusy() {
+        val state = State(watchKey, numericCode = "482913075")
+        state.beginPairing()
+        assertRefused(RefusalReason.BUSY) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "482913075", random) }, state) }
+    }
+
+    @Test fun aDestroyedKeyFailsClosed() {
+        val key = KeyPair.generate(random)
+        key.destroy()
+        try {
+            key.privateKey
+            fail("A destroyed key was usable")
+        } catch (_: CryptoFailure) {
+        }
     }
 
     @Test fun anOldQrCodeIsRefused() {
@@ -183,12 +230,14 @@ class HandshakeTest {
         assertEquals(1L, phone.receive().single().replyTo)
     }
 
-    private fun assertRefused(reason: RefusalReason, block: () -> Unit) {
+    private fun assertRefused(reason: RefusalReason, block: () -> Unit): HandshakeRefused {
         try {
             block()
-            fail("Expected a refusal: $reason")
         } catch (e: HandshakeRefused) {
             assertEquals(reason, e.reason)
+            return e
         }
+        fail("Expected a refusal: $reason")
+        error("unreachable")
     }
 }

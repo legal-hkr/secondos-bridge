@@ -1,0 +1,22 @@
+package sh.hnet.secondos.ui
+
+import androidx.navigation3.runtime.NavKey
+import kotlinx.serialization.Serializable
+
+/** The pages of the one back stack (SPEC §3). */
+@Serializable
+sealed interface Screen : NavKey {
+    @Serializable data object Welcome : Screen
+    @Serializable data object Scan : Screen
+    @Serializable data object Code : Screen
+    @Serializable data object Connect : Screen
+    @Serializable data object Watch : Screen
+    @Serializable data object Settings : Screen
+    @Serializable data object WatchDisplay : Screen
+    @Serializable data object WatchSystem : Screen
+    @Serializable data object Language : Screen
+    @Serializable data object About : Screen
+    @Serializable data object Licenses : Screen
+    @Serializable data object AppLicense : Screen
+    @Serializable data object WhatsNew : Screen
+}

@@ -21,3 +21,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "SecondOSBridge"
 include(":protocol")
+include(":phone")
+include(":watch")
+include(":watch-system")

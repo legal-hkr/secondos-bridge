@@ -1,0 +1,8 @@
+v0.1.0
+
+Pierwsza wersja:
+- Dodawanie zegarka z SecondOS kodem z jego ekranu, zeskanowanym albo wpisanym
+- Połączenie szyfrowane własnymi kluczami telefonu i zegarka, wznawiane samo, gdy zegarek jest w pobliżu
+- Stan baterii zegarka w telefonie i telefonu w zegarku
+- Czas i strefa czasowa zegarka z telefonu
+- Opcje wyświetlacza i systemu zegarka ustawiane z telefonu

@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">SecondOS</string>
+    <string name="button_add_again">Add again</string>
+    <string name="button_add_watch">Add watch</string>
+    <string name="button_cancel">Cancel</string>
+    <string name="button_close">Close</string>
+    <string name="button_connect">Connect</string>
+    <string name="button_forget">Forget</string>
+    <string name="button_open_settings">Open settings</string>
+    <string name="button_save">Save</string>
+    <string name="button_scan_again">Scan again</string>
+    <string name="button_try_again">Try again</string>
+    <string name="button_turn_on">Turn on</string>
+    <string name="button_turn_on_bluetooth">Turn on Bluetooth</string>
+    <string name="button_type_code">Type the code</string>
+    <string name="content_description_back">Back</string>
+    <string name="content_description_settings">Settings</string>
+    <string name="msg_about_privacy">SecondOS talks only to the watch, over Bluetooth, through a connection encrypted with the phone’s and the watch’s own keys. The watch gets the phone’s battery level, time and time zone; the phone gets the watch’s battery level and options. Nothing else leaves the phone. No account, no analytics, no Internet.</string>
+    <string name="desc_welcome">Connects a SecondOS watch to this phone: notifications, music, time.</string>
+    <string name="dialog_forget_text">%s will forget this phone and stop getting notifications. To connect it again, scan a new code from the watch.</string>
+    <string name="dialog_forget_text_offline">The phone forgets the watch at once. %s is out of range, so it will forget this phone the next time it tries to connect.</string>
+    <string name="dialog_forget_title">Forget the watch?</string>
+    <string name="dialog_watch_name_title">Watch name</string>
+    <string name="error_code_attempts">Too many attempts. The watch shows a new code.</string>
+    <string name="error_code_wrong">Wrong code. Attempts left: %d.</string>
+    <string name="error_not_secondos_code">This isn’t a SecondOS watch code.</string>
+    <string name="header_system">System</string>
+    <string name="header_watch">Watch</string>
+    <string name="label_always_on">Always-on screen</string>
+    <string name="label_apache_license">Apache License 2.0</string>
+    <string name="label_bluetooth_off_state">Bluetooth off</string>
+    <string name="label_code">Code from the watch</string>
+    <string name="label_connected">Connected</string>
+    <string name="label_connecting">Connecting…</string>
+    <string name="label_disconnected">Disconnected</string>
+    <string name="label_forget_watch">Forget watch</string>
+    <string name="label_licenses">Open-source licenses</string>
+    <string name="label_media_auto_desc">Appears on its own</string>
+    <string name="label_media_controls">Playback screen</string>
+    <string name="label_mit_license">MIT License</string>
+    <string name="label_name">Name</string>
+    <string name="label_no_camera_access">No access to the camera</string>
+    <string name="label_not_connected">Not connected</string>
+    <string name="label_out_of_range">Out of range</string>
+    <string name="label_scanner_hint">The QR code on the watch’s screen</string>
+    <string name="label_software">Software</string>
+    <string name="label_tap_to_wake">Screen tap</string>
+    <string name="label_tap_to_wake_desc">Wakes the screen</string>
+    <string name="label_time_zone_sync">Time and time zone</string>
+    <string name="label_watch_name">Watch name</string>
+    <string name="label_watch_not_connected">Watch – not connected</string>
+    <string name="label_wrist_raise">Wrist raise</string>
+    <string name="label_wrist_raise_desc">Wakes the screen</string>
+    <string name="msg_bluetooth_off">The watch doesn’t get notifications or the time.</string>
+    <string name="msg_bluetooth_off_adding">Without Bluetooth, the phone can’t connect to the watch.</string>
+    <string name="msg_code_expired">A code on the watch is valid only briefly, or this one was already used. The watch now shows a new one.</string>
+    <string name="msg_no_nearby_access">Without it, the phone can’t connect to the watch.</string>
+    <string name="msg_not_added">Without the system’s permission, SecondOS can’t connect to the watch.</string>
+    <string name="msg_pairing_failed">Pairing failed. The watch now shows a new code.</string>
+    <string name="msg_update_app">The watch has a newer SecondOS (%1$s). This version of the app supports up to SecondOS %2$s.</string>
+    <string name="msg_update_watch">The watch has an older SecondOS (%1$s). This version of the app needs at least SecondOS %2$s.</string>
+    <string name="msg_watch_forgot">The connection comes back only after adding the watch again.</string>
+    <string name="msg_watch_forgotten">Watch forgotten (%s).</string>
+    <string name="msg_watch_has_phone">The watch is connected to another phone. Forget that phone on the watch first (Settings › Phone).</string>
+    <string name="msg_watch_not_found">The watch is out of range or its Bluetooth is off.</string>
+    <string name="title_add_watch">Add watch</string>
+    <string name="title_bluetooth_off">Bluetooth is off</string>
+    <string name="title_code_expired">Code expired</string>
+    <string name="title_no_nearby_access">No access to nearby devices</string>
+    <string name="title_not_added">Watch not added</string>
+    <string name="title_not_connected">Not connected</string>
+    <string name="title_settings">Settings</string>
+    <string name="title_type_code">Type the code</string>
+    <string name="title_update_app">Update the app</string>
+    <string name="title_update_watch">Update the watch</string>
+    <string name="title_watch_forgot">The watch forgot this phone</string>
+    <string name="title_watch_has_phone">The watch has another phone</string>
+    <string name="title_watch_not_found">Watch not found</string>
+    <string name="value_battery">Battery: %d%%</string>
+    <string name="value_battery_charging">Battery: %d%%, charging</string>
+    <string name="value_last_seen">Last seen: %s</string>
+    <string name="value_later">Coming later</string>
+    <string name="value_secondos_version">SecondOS %s</string>
+    <string name="value_time_from_phone">Time from the phone</string>
+    <string name="value_today_at">today, %s</string>
+    <string name="value_yesterday_at">yesterday, %s</string>
+    <string name="value_zone_same">%s, same as the phone</string>
+    <string name="value_zone_watch">Watch time zone: %s</string>
+    <!-- Not in the handoff: a failure before the code was used (first test, 17 Dec 2026) -->
+    <string name="msg_connect_failed">Couldn’t connect to the watch. The code on the watch is still valid.</string>
+    <!-- The watch's options page, named as the watch's own Settings (owner, 17 Dec 2026) -->
+    <string name="label_watch_display">Display</string>
+    <!-- Adding a watch with location off (owner's test, 17 Dec 2026): not in the handoff, for the translator's review -->
+    <string name="title_location_off">Location is off</string>
+    <string name="msg_location_off_adding">Android finds the watch only with location on. The app doesn’t read the phone’s location, and location can be turned off again once the watch is added.</string>
+    <string name="button_turn_on_location">Turn on location</string>
+    <string name="title_settings_about">About</string>
+    <string name="label_version_value">Version %s</string>
+    <string name="whats_new_title">What’s new</string>
+    <string name="whats_new_badge">New</string>
+    <plurals name="whats_new_row_supporting">
+        <item quantity="one">Version %1$s, %2$d change</item>
+        <item quantity="other">Version %1$s, %2$d changes</item>
+    </plurals>
+    <string name="whats_new_updated_snackbar">Updated to %1$s</string>
+    <string name="title_about_license">License</string>
+    <string name="label_about_license_name" translatable="false">GNU General Public License v3.0 (GPL-3.0)</string>
+    <string name="msg_license_english_only">Only the original English text is legally binding.</string>
+    <string name="desc_licenses">Open-source components used by SecondOS</string>
+    <string name="title_about_source">Source code</string>
+    <string name="msg_no_browser">No app to open the link</string>
+    <string name="title_settings_language">Language</string>
+    <string name="language_system_default">System default</string>
+    <string name="language_name_en" translatable="false">English</string>
+    <string name="language_name_pl" translatable="false">Polski</string>
+    <string name="title_settings_group_app">App</string>
+</resources>

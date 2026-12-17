@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Settings reaches the bridge through LinkProvider. Signature: the SecondOS apps only. -->
+    <permission
+        android:name="sh.hnet.watch.permission.BRIDGE"
+        android:protectionLevel="signature" />
+
+    <!-- The peripheral: advertising, the GATT service, the L2CAP channel (Android 11's Bluetooth permissions) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <!-- The LE I/O capability "none" (D49 A), set once -->
+    <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED"
+        tools:ignore="ProtectedPermissions" />
+    <!-- The phone's time as network time (signature|privileged) and its zone as a zone set by hand (signature) -->
+    <uses-permission android:name="android.permission.SET_TIME"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.SUGGEST_MANUAL_TIME_AND_ZONE"
+        tools:ignore="ProtectedPermissions" />
+    <!-- "Automatycznie" (Settings.Global.AUTO_TIME) on when a phone is paired: the phone sets the time from then on -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- The launcher's options that the phone sets too -->
+    <uses-permission android:name="sh.hnet.watch.permission.OPTIONS" />
+    <!-- No Internet. -->
+
+    <!-- Persistent: started at boot, restarted by the system. Backup: allowBackup="false" covers Android 11, as Settings. -->
+    <application
+        android:name=".BridgeApplication"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:persistent="true"
+        tools:ignore="MissingApplicationIcon,DataExtractionRules">
+
+        <provider
+            android:name=".LinkProvider"
+            android:authorities="sh.hnet.watch.bridge.link"
+            android:exported="true"
+            android:permission="sh.hnet.watch.permission.BRIDGE" />
+    </application>
+</manifest>

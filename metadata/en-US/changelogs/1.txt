@@ -1,0 +1,8 @@
+v0.1.0
+
+First version:
+- Adding a SecondOS watch with the code on its screen, scanned or typed
+- A connection encrypted with the phone’s and the watch’s own keys, restored on its own when the watch is near
+- Battery of the watch on the phone, and of the phone on the watch
+- Time and time zone for the watch from the phone
+- The watch’s display and system options, set from the phone

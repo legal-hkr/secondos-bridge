@@ -1,0 +1,420 @@
+package sh.hnet.watch.bridge
+
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import sh.hnet.secondos.protocol.handshake.HandshakeRefused
+import sh.hnet.secondos.protocol.handshake.PairingSecretFailed
+import sh.hnet.secondos.protocol.handshake.WatchHandshake
+import sh.hnet.secondos.protocol.link.SecureChannel
+import sh.hnet.secondos.protocol.link.StreamFrameChannel
+import sh.hnet.secondos.protocol.wire.Agreement
+import sh.hnet.secondos.protocol.wire.Codec
+import sh.hnet.secondos.protocol.wire.DeviceInfo
+import sh.hnet.secondos.protocol.wire.DeviceState
+import sh.hnet.secondos.protocol.wire.Forget
+import sh.hnet.secondos.protocol.wire.Frame
+import sh.hnet.secondos.protocol.wire.Goodbye
+import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.protocol.wire.Hello
+import sh.hnet.secondos.protocol.wire.Message
+import sh.hnet.secondos.protocol.wire.Negotiation
+import sh.hnet.secondos.protocol.wire.OpenMode
+import sh.hnet.secondos.protocol.wire.OptionKeys
+import sh.hnet.secondos.protocol.wire.OptionValue
+import sh.hnet.secondos.protocol.wire.OptionsState
+import sh.hnet.secondos.protocol.wire.Ping
+import sh.hnet.secondos.protocol.wire.Pong
+import sh.hnet.secondos.protocol.wire.Service
+import sh.hnet.secondos.protocol.wire.SetOption
+import sh.hnet.secondos.protocol.wire.TimeChanged
+import sh.hnet.secondos.protocol.wire.TimeRequest
+import sh.hnet.secondos.protocol.wire.TimeResponse
+import sh.hnet.secondos.protocol.wire.Unsupported
+import sh.hnet.secondos.protocol.wire.WatchTimeStatus
+import sh.hnet.watch.bridge.system.WatchPlatform
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicLong
+import sh.hnet.secondos.protocol.crypto.CryptoFailure
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+
+/** The services the watch speaks in stage 1 (LOGIKA-2 §5). */
+private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING)
+
+/** How often the watch asks for the time while connected (LOGIKA-1 §6). */
+private const val TIME_INTERVAL_MS = 6 * 60 * 60_000L
+
+/** How long a Forget waits for the phone to close the channel. */
+private const val FORGET_DELIVERY_MS = 3_000L
+
+/**
+ * One phone's session on the watch: the handshake (a session or a pairing), Hello, then the stage-1 services – device
+ * state both ways, the time the watch asks for, the options the phone sets, forgetting (LOGIKA-2 §5, §6, §8).
+ */
+class WatchSession(private val bridge: Bridge, private val socket: BluetoothSocket) {
+    private val context = bridge.context
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
+    private val ids = AtomicLong()
+    private val revisions = AtomicLong()
+    private var secure: SecureChannel? = null
+    private var receivers = emptyList<BroadcastReceiver>()
+    private var observer: ContentObserver? = null
+    private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
+
+    /** The time request in flight: its nonce and when it left (elapsed real time). */
+    @Volatile private var timeAsked: Pair<Long, Long>? = null
+
+    /** Past Hello, versions agreed. */
+    @Volatile var ready = false
+        private set
+
+    /** The phone's static key this session was authenticated with. */
+    @Volatile var phoneStatic: ByteArray? = null
+        private set
+
+    /** Closed once: start() and close() run on different threads (review: receivers registered after close leaked). */
+    private var closed = false
+
+    /** Counts down when run() has ended: the phone closed the channel, or this side did. */
+    private val ended = CountDownLatch(1)
+
+    /**
+     * Runs the session to its end, on the calling (I/O) thread. [onAuthenticated]: past the handshake and Hello – the
+     * bridge then makes this the session (an older one goes only now, review 17 Dec 2026); false when the phone was
+     * forgotten meanwhile (review: a forget during the handshake), and the phone is told so.
+     */
+    fun run(onAuthenticated: () -> Boolean) {
+        val channel = StreamFrameChannel(socket.inputStream, socket.outputStream) { socket.close() }
+        // Blocking reads can't be cancelled: a phone that stops halfway gets its socket closed
+        val watchdog = scope.launch {
+            delay(HANDSHAKE_TIMEOUT_MS)
+            Log.i(TAG, "Handshake timed out")
+            socket.close()
+        }
+        var pairing = false
+        try {
+            val accepted = WatchHandshake.accept(channel, bridge.pairingState, SecureRandom())
+            val channelUp = accepted.channel
+            secure = channelUp
+            pairing = accepted.mode != OpenMode.SESSION
+            if (pairing) bridge.onPairingConnecting()
+            val local = localHello()
+            send(local)
+            val frames = ArrayDeque(accepted.firstFrames)
+            var remote: Hello? = null
+            while (remote == null) {
+                if (frames.isEmpty()) frames.addAll(channelUp.receive())
+                remote = Codec.decode(frames.removeFirst()) as? Hello
+            }
+            when (val agreement = Negotiation.agree(local, remote)) {
+                is Agreement.Mismatch -> {
+                    // The phone app newer than this SecondOS: update the watch (the app's oldest); else update the app (its newest)
+                    bridge.mismatch = if (agreement.peerIsNewer) LinkContract.MISMATCH_UPDATE_WATCH to remote.systemMin else LinkContract.MISMATCH_UPDATE_PHONE to remote.systemMax
+                    send(Goodbye(GoodbyeReason.VERSION.code))
+                    if (pairing) bridge.onPairingFailed()
+                    return
+                }
+                is Agreement.Agreed -> bridge.mismatch = null
+            }
+            watchdog.cancel()
+            if (pairing && !bridge.commitPairing(accepted.offer, accepted.phoneStatic, socket.remoteDevice.address, remote.device?.name)) {
+                // The code changed or another phone won meanwhile: this pairing doesn't count
+                Log.i(TAG, "Pairing not committed")
+                bridge.onPairingFailed()
+                return
+            }
+            phoneStatic = accepted.phoneStatic
+            ready = true
+            if (!onAuthenticated()) {
+                Log.i(TAG, "Phone forgotten during the handshake: told")
+                send(Forget())
+                awaitPeerClose()
+                return
+            }
+            if (bridge.store.phoneKey != null) remote.device?.name?.let { bridge.store.phoneName = it }
+            Log.i(TAG, "Session up")
+            start()
+            while (true) {
+                if (frames.isEmpty()) frames.addAll(channelUp.receive())
+                if (!handle(frames.removeFirst())) return
+            }
+        } catch (e: HandshakeRefused) {
+            // A wrong typed code took its attempt already; nothing else changes (a refusal is only a hint)
+            Log.i(TAG, "Refused: ${e.reason}")
+        } catch (e: PairingSecretFailed) {
+            // The QR code's secret was used and didn't match: the watch shows a new code
+            Log.i(TAG, "Pairing secret failed")
+            bridge.onPairingFailed()
+        } catch (e: Exception) {
+            // IOException (the link went), a crypto failure (a broken or forged message), a malformed message. A
+            // pairing that got past its handshake fails visibly; earlier, nothing of the offer was used (review).
+            Log.i(TAG, "Session ended: ${e.javaClass.simpleName}")
+            if (pairing && !ready) bridge.onPairingFailed()
+        } finally {
+            close()
+            ended.countDown()
+        }
+    }
+
+    /** Waits for the phone to close the channel after a Forget (it does on receiving it), at most [FORGET_DELIVERY_MS]. */
+    private fun awaitPeerClose() {
+        val channel = secure ?: return
+        // Reads block: past the limit the channel is closed (review: a phone that sent nothing held the thread)
+        val limit = scope.launch {
+            delay(FORGET_DELIVERY_MS)
+            socket.close()
+        }
+        try {
+            while (true) channel.receive()
+        } catch (_: Exception) {
+            // The phone closed it (the Forget arrived), or the limit did
+        } finally {
+            limit.cancel()
+        }
+    }
+
+    /** Waits for run() to end: a session still in its handshake when the phone was forgotten (its watchdog ends it). */
+    fun awaitEnd() {
+        ended.await(HANDSHAKE_TIMEOUT_MS + FORGET_DELIVERY_MS, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * "Zapomnij" on the watch while connected: the Forget, then up to [FORGET_DELIVERY_MS] for the phone to close the
+     * channel – closing first, or removing the bond, cuts the link before the message leaves (owner's test, 17 Dec
+     * 2026: the phone saw only a lost connection). Blocking: called off the main and binder threads.
+     */
+    fun forgetAndWait() {
+        send(Forget())
+        if (!ended.await(FORGET_DELIVERY_MS, TimeUnit.MILLISECONDS)) Log.i(TAG, "Forget: the phone didn't close in time")
+        close()
+    }
+
+    /** What runs while the session is up: the first state, the time, the watch's own events. */
+    private fun start() {
+        send(watchDeviceState())
+        send(optionsState())
+        send(timeStatus())
+        askTime()
+        register()
+    }
+
+    /** The periodic time request and the watch's own events; nothing once closed (start and close race, review). */
+    private fun register(): Unit = synchronized(this) {
+        if (closed) return
+        scope.launch {
+            while (true) {
+                delay(TIME_INTERVAL_MS)
+                askTime()
+            }
+        }
+        val events = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_BATTERY_CHANGED -> sendBatteryIfChanged()
+                    Intent.ACTION_TIMEZONE_CHANGED -> send(timeStatus())
+                    BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED -> {
+                        send(watchDeviceState())
+                        send(optionsState())
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, events, filter, ContextCompat.RECEIVER_EXPORTED)
+        receivers = listOf(events)
+        // The launcher's options changed (on the watch or by us): the phone gets the new state
+        observer = bridge.launcherOptions.observe(Handler(Looper.getMainLooper())) { send(optionsState()) }
+    }
+
+    /** Handles one frame; false ends the session. */
+    private fun handle(frame: Frame): Boolean {
+        when (val message = Codec.decode(frame)) {
+            null -> send(Unsupported(frame.service, frame.type), replyTo = frame.id)
+            is Ping -> send(Pong(message.nonce), replyTo = frame.id)
+            is Goodbye -> {
+                if (message.goodbyeReason == GoodbyeReason.FORGOTTEN) bridge.forgetLocally(removedOnPhone = true)
+                return false
+            }
+            is Forget -> {
+                bridge.forgetLocally(removedOnPhone = true)
+                return false
+            }
+            is DeviceState -> {
+                bridge.phoneBattery = message.batteryLevel to (message.charging == true)
+                if (bridge.store.phoneKey != null) message.name?.let { bridge.store.phoneName = it }
+                bridge.changed()
+            }
+            is TimeResponse -> onTime(message)
+            is TimeChanged -> askTime()
+            is SetOption -> setOption(message)
+            else -> Unit
+        }
+        return true
+    }
+
+    // ---- Time (LOGIKA-2 §5) ----
+
+    private fun askTime() {
+        if (!bridge.store.timeFromPhone) {
+            Log.i(TAG, "Time not asked: time from the phone is off")
+            return
+        }
+        val nonce = SystemClock.elapsedRealtime()
+        timeAsked = nonce to nonce
+        send(TimeRequest(nonce))
+        Log.i(TAG, "Time asked")
+    }
+
+    /** The phone's time, corrected by half the round trip; the zone when the watch takes it (D45). */
+    private fun onTime(response: TimeResponse) {
+        val asked = timeAsked
+        if (asked == null || response.nonce != asked.first) {
+            Log.i(TAG, "Time answer not for the last request: ignored")
+            return
+        }
+        timeAsked = null
+        val now = SystemClock.elapsedRealtime()
+        val roundTrip = now - asked.second
+        val utc = response.utcMillis + roundTrip / 2
+        // The difference only, in seconds, and the zone: enough to see what was applied (no other data)
+        Log.i(TAG, "Time from the phone: ${(utc - System.currentTimeMillis()) / 1000} s off, round trip $roundTrip ms, zone ${response.zoneId}")
+        if (bridge.store.timeFromPhone) WatchPlatform.suggestPhoneTime(context, now, utc)
+        if (bridge.store.zoneFromPhone && response.zoneId != TimeZone.getDefault().id) WatchPlatform.suggestPhoneZone(context, response.zoneId)
+        send(timeStatus())
+    }
+
+    private fun timeStatus() = WatchTimeStatus(zoneFromPhone = bridge.store.timeFromPhone && bridge.store.zoneFromPhone, zoneId = TimeZone.getDefault().id)
+
+    fun onFlagsChanged() {
+        send(optionsState())
+        send(timeStatus())
+        askTime()
+    }
+
+    // ---- Device state ----
+
+    private var lastBattery: Pair<Int?, Boolean>? = null
+
+    private fun watchDeviceState(): DeviceState {
+        val battery = context.getSystemService(BatteryManager::class.java)
+        val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+        return DeviceState(revisions.incrementAndGet(), level, battery.isCharging, watchName())
+    }
+
+    private fun sendBatteryIfChanged() {
+        val state = watchDeviceState()
+        val key = state.batteryLevel to (state.charging == true)
+        if (key != lastBattery) {
+            lastBattery = key
+            send(state)
+        }
+    }
+
+    private fun watchName(): String? = adapter?.let { WatchPlatform.name(it) }
+
+    // ---- Options (LOGIKA-2 §8) ----
+
+    private fun optionsState(): OptionsState {
+        val launcher = bridge.launcherOptions.get()
+        val options = buildList {
+            add(OptionValue(OptionKeys.ALWAYS_ON, boolValue = false, available = false))
+            launcher[OptionKeys.WRIST_RAISE]?.let { add(OptionValue(OptionKeys.WRIST_RAISE, boolValue = it)) }
+            watchName()?.let { add(OptionValue(OptionKeys.WATCH_NAME, stringValue = it)) }
+            add(OptionValue(OptionKeys.FROM_PHONE_TIME, boolValue = bridge.store.timeFromPhone, writable = false))
+            add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = false, available = false, writable = false))
+            add(OptionValue(OptionKeys.FROM_PHONE_MEDIA, boolValue = false, available = false, writable = false))
+            add(OptionValue(OptionKeys.FROM_PHONE_HEALTH, boolValue = false, available = false, writable = false))
+        }
+        return OptionsState(revisions.incrementAndGet(), options)
+    }
+
+    private fun setOption(option: SetOption) {
+        when (option.key) {
+            OptionKeys.WRIST_RAISE -> option.boolValue?.let { bridge.launcherOptions.set(OptionKeys.WRIST_RAISE, it) }
+            OptionKeys.WATCH_NAME -> option.stringValue?.trim()?.take(NAME_LIMIT)?.takeIf { it.isNotEmpty() }?.let { name ->
+                // Both names, as Settings' "Nazwa zegarka" sets them: Android's device name (what About shows) and
+                // Bluetooth's (owner's test, 17 Dec 2026: only Bluetooth's changed, About kept the old one)
+                android.provider.Settings.Global.putString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME, name)
+                adapter?.let { WatchPlatform.setName(it, name) }
+            }
+            else -> Unit
+        }
+        // The new state, whatever happened (a refused change shows the value unchanged)
+        send(optionsState())
+    }
+
+    // ---- Sending, closing ----
+
+    private fun send(message: Message, replyTo: Long = 0) {
+        val channel = secure ?: return
+        try {
+            channel.send(Codec.frame(message, ids.incrementAndGet(), replyTo))
+        } catch (e: IOException) {
+            Log.i(TAG, "Send failed: ${e.javaClass.simpleName}")
+        } catch (_: CryptoFailure) {
+            // The session closed meanwhile (its cipher destroyed): a broadcast or a Settings change raced the close
+        }
+    }
+
+    fun close(): Unit = synchronized(this) {
+        if (closed) return
+        closed = true
+        ready = false
+        scope.cancel()
+        receivers.forEach { r ->
+            try {
+                context.unregisterReceiver(r)
+            } catch (_: IllegalArgumentException) {
+                // Gone already
+            }
+        }
+        receivers = emptyList()
+        observer?.let { context.contentResolver.unregisterContentObserver(it) }
+        observer = null
+        secure?.close() ?: socket.close()
+    }
+
+    private fun localHello() = Negotiation.localHello(
+        DeviceInfo(
+            name = watchName(),
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            system = "SecondOS",
+            systemVersion = WatchPlatform.property("ro.secondos.version").ifEmpty { null },
+            appVersion = BuildConfig.VERSION_NAME,
+        ),
+        WATCH_SERVICES,
+    )
+
+    private companion object {
+        const val TAG = "WatchSession"
+        const val HANDSHAKE_TIMEOUT_MS = 30_000L
+        const val NAME_LIMIT = 30
+    }
+}

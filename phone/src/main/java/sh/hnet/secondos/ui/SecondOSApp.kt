@@ -1,0 +1,189 @@
+package sh.hnet.secondos.ui
+
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.NavDisplay
+import kotlinx.coroutines.flow.first
+import sh.hnet.secondos.R
+import sh.hnet.secondos.SecondOSApplication
+import sh.hnet.secondos.about.WhatsNew
+import sh.hnet.secondos.link.LinkState
+import sh.hnet.secondos.ui.add.CodeScreen
+import sh.hnet.secondos.ui.add.PairingRequirements
+import sh.hnet.secondos.ui.add.ConnectScreen
+import sh.hnet.secondos.ui.add.ScannerScreen
+import sh.hnet.secondos.ui.add.WelcomeScreen
+import sh.hnet.secondos.ui.components.launchSnackbar
+import sh.hnet.secondos.ui.settings.AboutScreen
+import sh.hnet.secondos.ui.settings.AppLicenseScreen
+import sh.hnet.secondos.ui.settings.LanguageScreen
+import sh.hnet.secondos.ui.settings.LicensesScreen
+import sh.hnet.secondos.ui.settings.SettingsScreen
+import sh.hnet.secondos.ui.settings.WhatsNewScreen
+import sh.hnet.secondos.ui.watch.WatchDisplayScreen
+import sh.hnet.secondos.ui.watch.WatchScreen
+import sh.hnet.secondos.ui.watch.WatchSystemScreen
+
+/**
+ * One back stack (SPEC §3): without a watch the first run, with one the watch's page as home. Shared axis X
+ * between pages, one snackbar host over everything.
+ */
+@Composable
+fun SecondOSApp(startWithWatch: Boolean) {
+    val app = LocalContext.current.applicationContext as SecondOSApplication
+    val stack = rememberNavBackStack(if (startWithWatch) Screen.Watch else Screen.Welcome)
+    val snackbars = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val linkState by app.link.state.collectAsState()
+
+    val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    val open: (Screen) -> Unit = { stack.add(it) }
+
+    /** Replaces the whole stack with one page. */
+    fun reset(to: Screen) {
+        stack.clear()
+        stack.add(to)
+    }
+
+    // After an update, once: "Updated to x.y.z" with What's new (as the family's)
+    val updatedTo = stringResource(R.string.whats_new_updated_snackbar)
+    val whatsNew = stringResource(R.string.whats_new_title)
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) {
+        val version = WhatsNew.takeUpdateNotice(appContext) ?: return@LaunchedEffect
+        if (snackbars.showSnackbar(updatedTo.format(version), actionLabel = whatsNew, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+            while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            stack.add(Screen.Settings)
+            stack.add(Screen.About)
+            stack.add(Screen.WhatsNew)
+        }
+    }
+
+    // The watch forgotten from outside the app (the system's settings): back to the first run
+    LaunchedEffect(linkState) {
+        if (linkState == LinkState.NoWatch && stack.lastOrNull() !in ADDING) {
+            if (app.store.watch.first() == null) reset(Screen.Welcome)
+        }
+    }
+
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val fastEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val shift = { width: Int -> width / 10 }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Box(Modifier.fillMaxSize()) {
+            NavDisplay(
+                backStack = stack,
+                onBack = back,
+                transitionSpec = {
+                    (slideInHorizontally(spatial) { shift(it) } + fadeIn(effects)) togetherWith (slideOutHorizontally(spatial) { -shift(it) } + fadeOut(fastEffects))
+                },
+                popTransitionSpec = {
+                    (slideInHorizontally(spatial) { -shift(it) } + fadeIn(effects)) togetherWith (slideOutHorizontally(spatial) { shift(it) } + fadeOut(fastEffects))
+                },
+                predictivePopTransitionSpec = {
+                    (slideInHorizontally(spatial) { -shift(it) } + fadeIn(effects)) togetherWith (slideOutHorizontally(spatial) { shift(it) } + fadeOut(fastEffects))
+                },
+                entryProvider = entryProvider<NavKey> {
+                    entry<Screen.Welcome> { WelcomeScreen(onAdd = { open(Screen.Scan) }, onAddByCode = { open(Screen.Code) }) }
+                    entry<Screen.Scan> {
+                        // Bluetooth and location before a code is scanned (owner, 17 Dec 2026)
+                        PairingRequirements(onBack = back) {
+                            ScannerScreen(
+                                onBack = back,
+                                onTypeCode = { open(Screen.Code) },
+                                onScanned = { open(Screen.Connect) },
+                                snackbars = snackbars,
+                            )
+                        }
+                    }
+                    entry<Screen.Code> { PairingRequirements(onBack = back) { CodeScreen(onBack = back, onSubmitted = { open(Screen.Connect) }) } }
+                    entry<Screen.Connect> {
+                        ConnectScreen(
+                            onClose = {
+                                app.pairing.cancel()
+                                // Back to where the code came from, the scanner or the code's page
+                                back()
+                            },
+                            onDone = { reset(Screen.Watch) },
+                            onRetypeCode = back,
+                            onScanAgain = {
+                                app.pairing.cancel()
+                                stack.removeAll { it == Screen.Connect || it == Screen.Code }
+                                if (stack.lastOrNull() != Screen.Scan) stack.add(Screen.Scan)
+                            },
+                            onLeave = {
+                                app.pairing.cancel()
+                                stack.removeAll { it in ADDING }
+                                if (stack.isEmpty()) stack.add(Screen.Welcome)
+                            },
+                        )
+                    }
+                    entry<Screen.Watch> {
+                        WatchScreen(
+                            onOpenSettings = { open(Screen.Settings) },
+                            onOpenDisplay = { open(Screen.WatchDisplay) },
+                            onOpenSystem = { open(Screen.WatchSystem) },
+                            onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
+                            onAddAgain = { reset(Screen.Welcome); open(Screen.Scan) },
+                        )
+                    }
+                    entry<Screen.Settings> {
+                        SettingsScreen(
+                            onBack = back,
+                            onOpenLanguage = { open(Screen.Language) },
+                            onOpenAbout = { open(Screen.About) },
+                        )
+                    }
+                    entry<Screen.WatchDisplay> { WatchDisplayScreen(onBack = back) }
+                    entry<Screen.WatchSystem> { WatchSystemScreen(onBack = back) }
+                    entry<Screen.Language> { LanguageScreen(onBack = back) }
+                    entry<Screen.About> {
+                        AboutScreen(onBack = back, onOpenWhatsNew = { open(Screen.WhatsNew) }, onOpenLicense = { open(Screen.AppLicense) }, onOpenLicenses = { open(Screen.Licenses) })
+                    }
+                    entry<Screen.WhatsNew> { WhatsNewScreen(onBack = back) }
+                    entry<Screen.AppLicense> { AppLicenseScreen(onBack = back) }
+                    entry<Screen.Licenses> { LicensesScreen(onBack = back) }
+                },
+            )
+            // One host for every page, above the system's navigation area; over the adding pages' pinned button (88 dp,
+            // as the family's over FormPage), elsewhere at the bottom as News's
+            val pinned = stack.lastOrNull() in ADDING
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (pinned) 88.dp else 0.dp)) { data ->
+                Snackbar(data, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.padding(horizontal = 12.dp))
+            }
+        }
+    }
+}
+
+/** The pages of adding a watch. */
+private val ADDING = setOf(Screen.Welcome, Screen.Scan, Screen.Code, Screen.Connect)

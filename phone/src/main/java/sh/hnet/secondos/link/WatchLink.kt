@@ -1,0 +1,632 @@
+package sh.hnet.secondos.link
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.companion.CompanionDeviceManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.BatteryManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import androidx.annotation.RequiresPermission
+import androidx.core.content.ContextCompat
+import java.io.IOException
+import java.security.SecureRandom
+import java.time.Instant
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import sh.hnet.secondos.BuildConfig
+import sh.hnet.secondos.compat.Platform
+import sh.hnet.secondos.protocol.crypto.CryptoFailure
+import sh.hnet.secondos.protocol.handshake.HandshakeRefused
+import sh.hnet.secondos.protocol.handshake.PhoneHandshake
+import sh.hnet.secondos.protocol.link.SecureChannel
+import sh.hnet.secondos.protocol.link.StreamFrameChannel
+import sh.hnet.secondos.protocol.wire.Agreement
+import sh.hnet.secondos.protocol.wire.Codec
+import sh.hnet.secondos.protocol.wire.DeviceInfo
+import sh.hnet.secondos.protocol.wire.DeviceState
+import sh.hnet.secondos.protocol.wire.Forget
+import sh.hnet.secondos.protocol.wire.Frame
+import sh.hnet.secondos.protocol.wire.Goodbye
+import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.protocol.wire.Hello
+import sh.hnet.secondos.protocol.wire.Message
+import sh.hnet.secondos.protocol.wire.Negotiation
+import sh.hnet.secondos.protocol.wire.OptionValue
+import sh.hnet.secondos.protocol.wire.OptionsState
+import sh.hnet.secondos.protocol.wire.Ping
+import sh.hnet.secondos.protocol.wire.Pong
+import sh.hnet.secondos.protocol.wire.RefusalReason
+import sh.hnet.secondos.protocol.wire.Service
+import sh.hnet.secondos.protocol.wire.SetOption
+import sh.hnet.secondos.protocol.wire.TimeChanged
+import sh.hnet.secondos.protocol.wire.TimeRequest
+import sh.hnet.secondos.protocol.wire.TimeResponse
+import sh.hnet.secondos.protocol.wire.Unsupported
+import sh.hnet.secondos.protocol.wire.WatchTimeStatus
+import java.util.concurrent.atomic.AtomicReference
+
+/** The link's state as the watch's page shows it (SPEC §4.7.2). */
+sealed interface LinkState {
+    /** No watch added: the first run. */
+    data object NoWatch : LinkState
+
+    /** The watch is away: not near, or not answering. */
+    data object Away : LinkState
+
+    data object Connecting : LinkState
+
+    data object Connected : LinkState
+
+    data object BluetoothOff : LinkState
+
+    /** The nearby-devices permission was taken away. */
+    data object NoPermission : LinkState
+
+    /** No protocol version in common: [watchIsNewer] says which side to update. */
+    data class Mismatch(val watchIsNewer: Boolean, val watchVersion: String?) : LinkState
+
+    /** The watch forgot this phone (it said so, or refused the phone's keys). */
+    data object Forgotten : LinkState
+}
+
+/** The services the phone speaks in stage 1 (LOGIKA-2 §5). */
+internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING)
+
+/**
+ * The link to the added watch (LOGIKA-2 §4–§6): connects while the system says the watch is near (or the app is on
+ * screen), runs one encrypted session at a time, and keeps what the watch reports for the UI. One instance, in the
+ * application.
+ */
+class WatchLink(private val context: Context, private val store: WatchStore, private val keys: KeyVault) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
+    private val random = SecureRandom()
+    private val bluetooth: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
+    private val cdm: CompanionDeviceManager = context.getSystemService(CompanionDeviceManager::class.java)
+
+    private val _state = MutableStateFlow<LinkState>(LinkState.Away)
+    val state: StateFlow<LinkState> = _state.asStateFlow()
+
+    val record: StateFlow<WatchRecord?> = store.watch.stateIn(scope, SharingStarted.Eagerly, null)
+
+    private val _watchDevice = MutableStateFlow<DeviceState?>(null)
+
+    /** The watch's battery and name as it last reported them, during this run of the app. */
+    val watchDevice: StateFlow<DeviceState?> = _watchDevice.asStateFlow()
+
+    private val _options = MutableStateFlow<List<OptionValue>>(emptyList())
+
+    /** The watch's options as it last reported them (SPEC §4.12.2: kept on the watch, never stored here). */
+    val options: StateFlow<List<OptionValue>> = _options.asStateFlow()
+
+    private val _timeStatus = MutableStateFlow<WatchTimeStatus?>(null)
+    val timeStatus: StateFlow<WatchTimeStatus?> = _timeStatus.asStateFlow()
+
+    private val lifecycle = Mutex()
+    private var loop: Job? = null
+    @Volatile private var session: Session? = null
+
+    /** Cuts the connection attempt under way: its blocking connect and reads end only by closing (review). */
+    @Volatile private var abortAttempt: (() -> Unit)? = null
+
+    /** The system reports the watch near (companion presence). */
+    @Volatile private var near = false
+
+    /** The app is on screen: it tries even without the system's presence report. */
+    @Volatile private var visible = false
+
+    /** A pairing runs (or hands its session over): the loop stays out of its way. */
+    @Volatile internal var pairing = false
+
+    /**
+     * The watch refused this phone's keys (NOT_PAIRED). Unauthenticated, so only a hint (review, 17 Dec 2026): the card
+     * shows, the keys and the association stay, and the next presence report or opening of the app tries again.
+     */
+    @Volatile private var refusedHint = false
+
+    /** Forgetting runs: nothing starts meanwhile. */
+    @Volatile private var forgetting = false
+
+    init {
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) = wake()
+        }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        scope.launch { store.watch.collect { wake() } }
+    }
+
+    fun onPresence(isNear: Boolean) {
+        near = isNear
+        if (isNear) refusedHint = false
+        Log.i(TAG, "Watch ${if (isNear) "near" else "away"}")
+        // A watch coming near may have been updated: a version mismatch is checked again
+        if (isNear && _state.value is LinkState.Mismatch) _state.value = LinkState.Away
+        wake()
+    }
+
+    fun onVisible(isVisible: Boolean) {
+        visible = isVisible
+        if (isVisible) {
+            refusedHint = false
+            wake()
+        }
+    }
+
+    /** Re-evaluates: starts the connection loop when it should run, sets the idle state when it shouldn't. */
+    @SuppressLint("MissingPermission") // idleState() checks the nearby-devices permission before the loop starts
+    fun wake() {
+        scope.launch {
+            lifecycle.withLock {
+                if (loop?.isActive == true || session != null || pairing || forgetting) return@withLock
+                val watch = store.current()
+                val idle = idleState(watch)
+                if (idle != null) {
+                    _state.value = idle
+                    return@withLock
+                }
+                if (!near && !visible) {
+                    _state.value = LinkState.Away
+                    return@withLock
+                }
+                loop = scope.launch { connectLoop() }
+            }
+        }
+    }
+
+    /** Why there is nothing to try now, or null to try. */
+    private fun idleState(watch: WatchRecord?): LinkState? = when {
+        watch == null -> LinkState.NoWatch
+        watch.forgottenByWatch || refusedHint -> LinkState.Forgotten
+        !hasConnectPermission() -> LinkState.NoPermission
+        bluetooth?.isEnabled != true -> LinkState.BluetoothOff
+        (state.value as? LinkState.Mismatch) != null -> state.value
+        else -> null
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun connectLoop() {
+        var backoff = 1_000L
+        while (true) {
+            val watch = store.current()
+            idleState(watch)?.let { _state.value = it; return }
+            if (!near && !visible) {
+                _state.value = LinkState.Away
+                return
+            }
+            _state.value = LinkState.Connecting
+            val outcome = try {
+                connectOnce(watch!!)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HandshakeRefused) {
+                Log.i(TAG, "Refused: ${e.reason}")
+                if (e.reason == RefusalReason.NOT_PAIRED) Outcome.REFUSED else Outcome.FAILED
+            } catch (e: Exception) {
+                Log.i(TAG, "Connection failed: ${e.javaClass.simpleName}: ${e.message}")
+                Outcome.FAILED
+            }
+            when (outcome) {
+                Outcome.FORGOTTEN -> {
+                    store.update { it.copy(forgottenByWatch = true) }
+                    _state.value = LinkState.Forgotten
+                    return
+                }
+                Outcome.REFUSED -> {
+                    refusedHint = true
+                    _state.value = LinkState.Forgotten
+                    return
+                }
+                Outcome.MISMATCH -> return
+                Outcome.ENDED -> {
+                    // A long session ended: back at once; one that ended quickly counts as a failure (review)
+                    if (SystemClock.elapsedRealtime() - lastSessionStart < SHORT_SESSION_MS) {
+                        delay(backoff)
+                        backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
+                    } else {
+                        backoff = 1_000L
+                    }
+                }
+                Outcome.FAILED -> {
+                    if (!near) {
+                        // On screen only: one attempt, then the watch counts as away until the system says otherwise
+                        if (!visible || backoff > MAX_VISIBLE_BACKOFF) {
+                            _state.value = LinkState.Away
+                            return
+                        }
+                    }
+                    delay(backoff)
+                    backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
+                }
+            }
+        }
+    }
+
+    private enum class Outcome { ENDED, FAILED, FORGOTTEN, REFUSED, MISMATCH }
+
+    @Volatile private var lastSessionStart = 0L
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun connectOnce(watch: WatchRecord): Outcome {
+        val adapter = bluetooth ?: throw IOException("No Bluetooth")
+        val device = adapter.getRemoteDevice(watch.deviceAddress.uppercase())
+        val gatt = GattLink.connect(context, device)
+        // Set from the I/O thread, read by forget()'s: an atomic, not a captured var (review)
+        val socket = AtomicReference<BluetoothSocket?>()
+        abortAttempt = { socket.get()?.close(); gatt.close() }
+        try {
+            ensureBond(context, device)
+            val start = gatt.readStart()
+            val open = gatt.openChannel(start.psm) { socket.set(it) }
+            socket.set(open)
+            // The handshake and Hello block on reads no cancellation reaches: a watchdog closes the channel (review)
+            val watchdog = scope.launch {
+                delay(HANDSHAKE_TIMEOUT_MS)
+                Log.i(TAG, "Handshake timed out")
+                open.close()
+            }
+            try {
+                lastSessionStart = SystemClock.elapsedRealtime()
+                val channel = StreamFrameChannel(open.inputStream, open.outputStream) { open.close() }
+                val secure = withContext(Dispatchers.IO) { PhoneHandshake.session(channel, keys.phoneKey(), watch.watchKey, random) }
+                return runSession(secure, gatt, emptyList(), onAuthenticated = { watchdog.cancel() })
+            } finally {
+                watchdog.cancel()
+            }
+        } finally {
+            abortAttempt = null
+            socket.get()?.close()
+            gatt.close()
+        }
+    }
+
+    /**
+     * Continues a session the pairing opened: the same channel, no second connection. Returns when the session ends;
+     * the loop then takes over as for any dropped link.
+     */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    internal suspend fun adoptPairedSession(secure: SecureChannel, gatt: GattLink, remoteHello: Hello) {
+        lifecycle.withLock { loop?.cancel() }
+        val result = runCatchingSession { runSession(secure, gatt, emptyList(), remoteHello, onStarted = { pairing = false }) }
+        if (result == Outcome.FORGOTTEN) store.update { it.copy(forgottenByWatch = true) }
+        gatt.close()
+        wake()
+    }
+
+    private suspend fun runCatchingSession(block: suspend () -> Outcome): Outcome = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.i(TAG, "Session ended: ${e.javaClass.simpleName}: ${e.message}")
+        Outcome.ENDED
+    }
+
+    /** One encrypted session: Hello both ways, then messages until the channel closes. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private suspend fun runSession(
+        secure: SecureChannel,
+        gatt: GattLink,
+        pending: List<Frame>,
+        helloAlready: Hello? = null,
+        onStarted: () -> Unit = {},
+        onAuthenticated: () -> Unit = {},
+    ): Outcome {
+        val current = Session(secure)
+        session = current
+        onStarted()
+        try {
+            val local = localHello()
+            if (helloAlready == null) current.send(local)
+            var remote = helloAlready
+            val frames = ArrayDeque(pending)
+            while (remote == null) {
+                if (frames.isEmpty()) frames.addAll(withContext(Dispatchers.IO) { secure.receive() })
+                val message = Codec.decode(frames.removeFirst())
+                if (message is Hello) remote = message
+            }
+            when (val agreement = Negotiation.agree(local, remote)) {
+                is Agreement.Mismatch -> {
+                    current.send(Goodbye(GoodbyeReason.VERSION.code))
+                    _state.value = LinkState.Mismatch(watchIsNewer = agreement.peerIsNewer, watchVersion = remote.device?.systemVersion)
+                    return Outcome.MISMATCH
+                }
+                is Agreement.Agreed -> Unit
+            }
+            onAuthenticated()
+            onConnected(remote)
+            gatt.setFast(false)
+            current.send(phoneDeviceState())
+            current.startPhoneEvents()
+            while (true) {
+                if (frames.isEmpty()) frames.addAll(withContext(Dispatchers.IO) { secure.receive() })
+                val frame = frames.removeFirst()
+                when (val result = handle(current, frame)) {
+                    null -> Unit
+                    else -> return result
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CryptoFailure) {
+            Log.w(TAG, "Session broken: bad message")
+            return Outcome.ENDED
+        } catch (e: IOException) {
+            return Outcome.ENDED
+        } finally {
+            current.close()
+            if (session === current) session = null
+            store.update { it.copy(lastSeen = System.currentTimeMillis()) }
+            if (_state.value == LinkState.Connected) _state.value = LinkState.Connecting
+        }
+    }
+
+    private suspend fun onConnected(hello: Hello) {
+        val device = hello.device
+        store.update {
+            it.copy(
+                name = device?.name ?: it.name,
+                model = device?.model ?: it.model,
+                manufacturer = device?.manufacturer ?: it.manufacturer,
+                systemVersion = device?.systemVersion ?: it.systemVersion,
+                lastSeen = System.currentTimeMillis(),
+            )
+        }
+        _state.value = LinkState.Connected
+        Log.i(TAG, "Connected")
+    }
+
+    /** Handles one frame; a non-null result ends the session. */
+    private suspend fun handle(session: Session, frame: Frame): Outcome? {
+        when (val message = Codec.decode(frame)) {
+            null -> session.send(Unsupported(frame.service, frame.type), replyTo = frame.id)
+            is Ping -> session.send(Pong(message.nonce), replyTo = frame.id)
+            is Goodbye -> return if (message.goodbyeReason == GoodbyeReason.FORGOTTEN) Outcome.FORGOTTEN else Outcome.ENDED
+            is Forget -> return Outcome.FORGOTTEN
+            is DeviceState -> {
+                _watchDevice.value = message
+                message.name?.let { name -> store.update { it.copy(name = name) } }
+            }
+            is TimeRequest -> {
+                session.send(timeResponse(message.nonce), replyTo = frame.id)
+                Log.i(TAG, "Time asked by the watch: answered")
+            }
+            is WatchTimeStatus -> _timeStatus.value = message
+            is OptionsState -> {
+                _options.value = message.options
+                message.options.firstOrNull { it.key == sh.hnet.secondos.protocol.wire.OptionKeys.WATCH_NAME }?.stringValue?.let { name ->
+                    store.update { it.copy(name = name) }
+                }
+            }
+            else -> Unit
+        }
+        return null
+    }
+
+    /** Sends a changed option; the watch answers with its new state (SPEC §4.12.2). */
+    fun setOption(key: String, boolValue: Boolean? = null, stringValue: String? = null) {
+        val current = session ?: return
+        scope.launch {
+            try {
+                current.send(SetOption(key, boolValue, stringValue))
+            } catch (e: IOException) {
+                // The link is going: the switch shows the watch's last value again with the next report
+                Log.i(TAG, "Option not sent: ${e.javaClass.simpleName}")
+            } catch (_: CryptoFailure) {
+                // The session closed meanwhile
+            }
+        }
+    }
+
+    /**
+     * Forgets the watch (SPEC §4.8): tells it when connected, then the keys, the pairing and the association go. The
+     * app's own settings stay.
+     */
+    suspend fun forget() {
+        forgetting = true
+        try {
+            lifecycle.withLock {
+                session?.let { current ->
+                    runCatchingSession { current.send(Forget()); Outcome.ENDED }
+                    // The watch closes the channel once it has forgotten: closing first could drop the message unsent
+                    // (owner's test, 17 Dec 2026: the watch went on showing "brak połączenia")
+                    withTimeoutOrNull(FORGET_DELIVERY_MS) { current.ended.await() }
+                    current.close()
+                }
+                // Nothing of the old link may write after the record is gone (review: a late lastSeen brought it back);
+                // an attempt blocked in connect or the handshake is cut, or the join waited for its 30 s timeout (review)
+                abortAttempt?.invoke()
+                loop?.cancelAndJoin()
+                loop = null
+            }
+            removeLocally()
+        } finally {
+            forgetting = false
+        }
+    }
+
+    /** For the UI: forgetting runs in the link's scope, so a recreated screen doesn't cut it in half (review). */
+    fun forgetThen(onDone: () -> Unit) {
+        scope.launch {
+            forget()
+            withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
+    /** The phone's side of forgetting, also when the watch forgot this phone first ("Dodaj ponownie", SPEC §4.7.4). */
+    suspend fun removeLocally() {
+        store.current()?.let { removeAssociation(it.associationId, it.address) }
+        keys.reset()
+        store.clear()
+        refusedHint = false
+        _watchDevice.value = null
+        _options.value = emptyList()
+        _timeStatus.value = null
+        _state.value = LinkState.NoWatch
+    }
+
+    /** The association was removed in the system's settings (SPEC §7): forgotten on the phone's side. */
+    fun onAssociationRemoved(associationId: Int) {
+        scope.launch {
+            // A late event about an older association must not forget the current watch (review)
+            if (store.current()?.associationId == associationId) forget()
+        }
+    }
+
+    internal fun localHello() = Negotiation.localHello(
+        DeviceInfo(
+            name = phoneName(),
+            manufacturer = android.os.Build.MANUFACTURER,
+            model = android.os.Build.MODEL,
+            system = "Android",
+            systemVersion = android.os.Build.VERSION.RELEASE,
+            appVersion = BuildConfig.VERSION_NAME,
+        ),
+        PHONE_SERVICES,
+        systemMin = sh.hnet.secondos.Compatibility.MIN_SECONDOS,
+        systemMax = sh.hnet.secondos.Compatibility.MAX_SECONDOS,
+    )
+
+    private fun phoneName(): String = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL
+
+    private val deviceRevision = AtomicLong()
+
+    private fun phoneDeviceState(): DeviceState {
+        val battery = context.getSystemService(BatteryManager::class.java)
+        val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+        return DeviceState(deviceRevision.incrementAndGet(), level, battery.isCharging, phoneName())
+    }
+
+    /** The phone's time and zone: the zone's identifier, its offset now and its next change (LOGIKA-1 §6). */
+    private fun timeResponse(nonce: Long): TimeResponse {
+        val now = Instant.now()
+        val zone = ZoneId.systemDefault()
+        val rules = zone.rules
+        val next = rules.nextTransition(now)
+        return TimeResponse(
+            nonce = nonce,
+            utcMillis = now.toEpochMilli(),
+            zoneId = zone.id,
+            offsetMillis = rules.getOffset(now).totalSeconds * 1000,
+            nextTransitionUtcMillis = next?.instant?.toEpochMilli(),
+            nextOffsetMillis = next?.offsetAfter?.totalSeconds?.times(1000),
+        )
+    }
+
+    /** Undoes an association: presence, the pairing, the association itself; each may be gone already. */
+    @SuppressLint("MissingPermission") // removeBond needs BLUETOOTH_CONNECT; without it the pairing stays, as before Android 16
+    internal fun removeAssociation(associationId: Int, address: String) {
+        try {
+            Platform.stopObservingPresence(cdm, associationId, address)
+        } catch (_: Exception) {
+            // Not observed, or the association is gone
+        }
+        try {
+            Platform.removeBond(cdm, associationId)
+        } catch (_: SecurityException) {
+            // The nearby-devices permission was taken away
+        }
+        try {
+            cdm.disassociate(associationId)
+        } catch (_: Exception) {
+            // Removed already (in the system's settings)
+        }
+    }
+
+    private fun hasConnectPermission() = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    /** One encrypted session's sending side and the phone's events it forwards while it lasts. */
+    private inner class Session(private val secure: SecureChannel) {
+        private val ids = AtomicLong()
+        private var receivers = emptyList<BroadcastReceiver>()
+        private var lastBattery: Pair<Int?, Boolean>? = null
+
+        /** Completes when the session ends (the watch closed the channel, or this side did). */
+        val ended = CompletableDeferred<Unit>()
+
+        suspend fun send(message: Message, replyTo: Long = 0) = withContext(Dispatchers.IO) {
+            secure.send(Codec.frame(message, ids.incrementAndGet(), replyTo))
+        }
+
+        fun startPhoneEvents() {
+            val time = receiver { intent ->
+                send(TimeChanged(zoneChanged = intent.action == Intent.ACTION_TIMEZONE_CHANGED))
+            }
+            ContextCompat.registerReceiver(
+                context,
+                time,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_TIME_CHANGED)
+                    addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            val battery = receiver {
+                val state = phoneDeviceState()
+                val key = state.batteryLevel to (state.charging == true)
+                if (key != lastBattery) {
+                    lastBattery = key
+                    send(state)
+                }
+            }
+            ContextCompat.registerReceiver(context, battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+            receivers = listOf(time, battery)
+        }
+
+        private fun receiver(action: suspend (Intent) -> Unit) = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                scope.launch {
+                    try {
+                        action(intent)
+                    } catch (_: IOException) {
+                        // The session is ending; its reader notices
+                    } catch (_: CryptoFailure) {
+                        // Closed meanwhile (its cipher destroyed): a broadcast raced the close (review)
+                    }
+                }
+            }
+        }
+
+        fun close() {
+            receivers.forEach { context.unregisterQuietly(it) }
+            receivers = emptyList()
+            secure.close()
+            ended.complete(Unit)
+        }
+    }
+
+    companion object {
+        private const val TAG = "WatchLink"
+        private const val HANDSHAKE_TIMEOUT_MS = 30_000L
+        private const val SHORT_SESSION_MS = 10_000L
+        private const val FORGET_DELIVERY_MS = 3_000L
+        private const val MAX_BACKOFF = 60_000L
+        private const val MAX_VISIBLE_BACKOFF = 4_000L
+    }
+}

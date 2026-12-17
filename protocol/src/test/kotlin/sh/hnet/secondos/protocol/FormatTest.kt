@@ -1,0 +1,149 @@
+package sh.hnet.secondos.protocol
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.protobuf.ProtoNumber
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import sh.hnet.secondos.protocol.crypto.CodePake
+import sh.hnet.secondos.protocol.crypto.CryptoFailure
+import sh.hnet.secondos.protocol.pairing.AdvertData
+import sh.hnet.secondos.protocol.pairing.NumericCode
+import sh.hnet.secondos.protocol.pairing.QrPayload
+import sh.hnet.secondos.protocol.pairing.StartInfo
+import sh.hnet.secondos.protocol.wire.Codec
+import sh.hnet.secondos.protocol.wire.DeviceInfo
+import sh.hnet.secondos.protocol.wire.Hello
+import sh.hnet.secondos.protocol.wire.OptionValue
+import sh.hnet.secondos.protocol.wire.OptionsState
+import sh.hnet.secondos.protocol.wire.ServiceVersion
+import sh.hnet.secondos.protocol.wire.TimeResponse
+import sh.hnet.secondos.protocol.wire.Unsupported
+import java.security.SecureRandom
+
+/** Formats that must never change: the QR code, the advertising, the start characteristic, the messages' bytes. */
+class FormatTest {
+    private val random = SecureRandom()
+
+    @Test fun qrPayloadRoundTripsAndFitsVersion5() {
+        val qr = QrPayload.create(ByteArray(32) { it.toByte() }, 1, 1, 2, random)
+        val text = qr.encode()
+        assertEquals(110, text.length)
+        // QR alphanumeric mode: digits, capitals and " $%*+-./:" only.
+        assertTrue(text.all { it in '0'..'9' || it in 'A'..'Z' || it in " $%*+-./:" })
+        val back = QrPayload.decode(text)!!
+        assertArrayEquals(qr.tag, back.tag)
+        assertArrayEquals(qr.watchPublicKey, back.watchPublicKey)
+        assertArrayEquals(qr.secret, back.secret)
+        assertEquals(2, back.protocolMax)
+        assertArrayEquals(qr.psk(), back.psk())
+    }
+
+    @Test fun qrPayloadGolden() {
+        val qr = QrPayload(1, 1, 1, ByteArray(8) { 0x11 }, ByteArray(32) { 0x22 }, ByteArray(16) { 0x33 })
+        assertEquals(
+            "SECONDOS:KNHVGMIBAEARCEIRCEIRCEIREIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRDGMZTGMZTGMZTGMZTGMZTGMZTG",
+            qr.encode(),
+        )
+    }
+
+    @Test fun anythingElseIsNotAPairingCode() {
+        assertNull(QrPayload.decode("https://example.com"))
+        assertNull(QrPayload.decode("SECONDOS:"))
+        assertNull(QrPayload.decode("SECONDOS:KNHVGMIB"))
+        assertNull(QrPayload.decode("SECONDOS:" + "A".repeat(101)))
+        assertNull(QrPayload.decode("SECONDOS:knhvgmib"))
+    }
+
+    @Test fun numericCodeGroups() {
+        assertEquals("482 913 075", NumericCode.group("482913075"))
+        assertEquals("482 913 07", NumericCode.group("48291307"))
+        assertEquals("482 913 0752", NumericCode.group("4829130752"))
+        val code = NumericCode.generate(random)
+        assertTrue(NumericCode.isValid(code))
+        assertEquals(NumericCode.LENGTH, code.length)
+    }
+
+    @Test fun advertisingFitsLegacyAndFilters() {
+        val tag = ByteArray(8) { (it + 1).toByte() }
+        val pairing = AdvertData(true, tag).encode()
+        assertEquals(9, pairing.size)
+        // Flags (3) + service data AD with a 128-bit UUID (2 + 16) + 9 = 30 of the 31 legacy bytes.
+        assertTrue(3 + 2 + 16 + pairing.size <= 31)
+        assertArrayEquals(tag, AdvertData.decode(pairing)!!.tag)
+        assertArrayEquals(byteArrayOf(0), AdvertData(false, null).encode())
+        val (data, mask) = AdvertData.filterForPairing()
+        assertTrue(pairing.indices.all { (pairing[it].toInt() and mask[it].toInt()) == (data[it].toInt() and mask[it].toInt()) })
+        assertNull(AdvertData.decode(byteArrayOf(1, 2)))
+    }
+
+    @Test fun startInfo() {
+        val info = StartInfo(1, 0x0081)
+        assertArrayEquals(byteArrayOf(1, 0x81.toByte(), 0), info.encode())
+        assertEquals(0x81, StartInfo.decode(info.encode())!!.psm)
+    }
+
+    /** Golden bytes: the encoding of the fixed core and of a stage-1 message. A change here breaks old peers. */
+    @Test fun messagesGolden() {
+        val hello = Hello(1, 1, 1, listOf(ServiceVersion(2, 1)), DeviceInfo(name = "W"))
+        assertEquals("0801100118012204080210012a030a0157", Codec.protoBuf.encodeToByteArray(Hello.serializer(), hello).toHex())
+        val frame = Codec.frame(Unsupported(9, 3), id = 5)
+        assertEquals("080010031805", Codec.protoBuf.encodeToByteArray(sh.hnet.secondos.protocol.wire.Frame.serializer(), sh.hnet.secondos.protocol.wire.Frame(0, 3, 5)).toHex())
+        assertEquals(Unsupported(9, 3), Codec.decode(Codec.decodeFrames(Codec.encodeFrames(listOf(frame))).single()))
+        val time = TimeResponse(utcMillis = 1_000, zoneId = "Europe/Warsaw", offsetMillis = -3_600_000)
+        assertEquals(time, Codec.decode(Codec.frame(time)))
+    }
+
+    @Serializable
+    class OptionsStateV2(
+        @ProtoNumber(1) val revision: Long,
+        @ProtoNumber(2) val options: List<OptionValue> = emptyList(),
+        @ProtoNumber(9) val future: String? = null,
+    )
+
+    @Test fun anOlderReaderSkipsNewFields() {
+        val newer = OptionsStateV2(3, listOf(OptionValue("wrist_raise", boolValue = true)), future = "later")
+        val bytes = Codec.protoBuf.encodeToByteArray(OptionsStateV2.serializer(), newer)
+        val older = Codec.protoBuf.decodeFromByteArray(OptionsState.serializer(), bytes)
+        assertEquals(3, older.revision)
+        assertEquals(true, older.options.single().boolValue)
+    }
+
+    @Test fun anUnknownMessageIsNull() {
+        assertNull(Codec.decode(sh.hnet.secondos.protocol.wire.Frame(77, 1)))
+    }
+
+    @Test fun pakeAgreesOnlyOnTheSameCode() = repeat(20) { pakeOnce() }
+
+    private fun pakeOnce() {
+        val phone = CodePake(true, "482913075", random)
+        val watch = CodePake(false, "482913075", random)
+        watch.receiveRound1(phone.round1())
+        val w1 = watch.round1()
+        val w2 = watch.round2()
+        phone.receiveRound1(w1)
+        val p2 = phone.round2()
+        phone.receiveRound2(w2)
+        watch.receiveRound2(p2)
+        watch.receiveRound3(phone.round3())
+        phone.receiveRound3(watch.round3())
+        assertArrayEquals(phone.psk(), watch.psk())
+
+        val wrongPhone = CodePake(true, "482913076", random)
+        val watch2 = CodePake(false, "482913075", random)
+        watch2.receiveRound1(wrongPhone.round1())
+        val v1 = watch2.round1()
+        val v2 = watch2.round2()
+        wrongPhone.receiveRound1(v1)
+        val q2 = wrongPhone.round2()
+        wrongPhone.receiveRound2(v2)
+        watch2.receiveRound2(q2)
+        try {
+            watch2.receiveRound3(wrongPhone.round3())
+            throw AssertionError("A wrong code passed")
+        } catch (_: CryptoFailure) {
+        }
+    }
+}

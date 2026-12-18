@@ -33,6 +33,7 @@ import sh.hnet.secondos.protocol.wire.Agreement
 import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.DeviceState
+import sh.hnet.secondos.protocol.wire.DndState
 import sh.hnet.secondos.protocol.wire.Forget
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
@@ -246,6 +247,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             scope.launch(Dispatchers.IO) { for (message in outbox) if (!trySend(message)) bridge.notifications.onNotDelivered(message) }
             // Here, under the lock close() takes: never registered after it closed (review)
             bridge.notifications.onSessionUp(sendNotification)
+            // Do Not Disturb is part of the same service; a phone that doesn't share it ignores the state and sends none
+            bridge.dnd.sync.onSessionUp(sendNotification)
         }
         scope.launch {
             while (true) {
@@ -303,6 +306,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is IconData -> bridge.notifications.onIcon(message)
             is ActionResult -> bridge.notifications.onActionResult(message)
             is QuickReplies -> bridge.notifications.onQuickReplies(message.replies)
+            is DndState -> bridge.dnd.sync.onRemote(message)
             else -> Unit
         }
         return true
@@ -428,6 +432,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         closed = true
         ready = false
         bridge.notifications.onSessionDown(sendNotification)
+        bridge.dnd.sync.onSessionDown(sendNotification)
         scope.cancel()
         // What the notifications handed over and the link never took
         outbox.close()

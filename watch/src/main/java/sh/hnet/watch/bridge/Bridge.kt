@@ -52,6 +52,7 @@ class Bridge(internal val context: Context) {
     val keys = KeyVault(context)
     val launcherOptions = LauncherOptionsClient(context)
     val notifications = PhoneNotifications(context, store)
+    val dnd = WatchDnd(context, store)
     private val peripheral = Peripheral(context, BridgeUuids.SERVICE, BridgeUuids.START, object : Peripheral.Listener {
         override fun startValue(psm: Int) = StartInfo(Versions.CORE, psm).encode()
         override fun onChannel(socket: BluetoothSocket) = accept(socket)
@@ -130,6 +131,7 @@ class Bridge(internal val context: Context) {
         // A new process: whoever follows the state reads it again (the launcher's "phone not connected")
         changed()
         ContextCompat.registerReceiver(context, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        dnd.start()
         // A device bonded for a pairing that never finished (the process stopped meanwhile) loses its bond
         store.pendingBond?.let { pending -> if (pending != store.phoneAddress) removeBond(pending) }
         store.pendingBond = null

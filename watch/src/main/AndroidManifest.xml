@@ -23,6 +23,9 @@
         tools:ignore="ProtectedPermissions" />
     <!-- Declared for the target SDK; Android 11 has no such permission and asks for none to post notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Do Not Disturb turned on and off with the phone's (LOGIKA-3 §7): signature. -->
+    <uses-permission android:name="android.permission.MANAGE_NOTIFICATIONS"
+        tools:ignore="ProtectedPermissions" />
     <!-- The phone's notifications under the phone apps' names (android.substName; signature|privileged) -->
     <uses-permission android:name="android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME"
         tools:ignore="ProtectedPermissions" />

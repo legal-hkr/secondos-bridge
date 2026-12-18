@@ -61,6 +61,15 @@ class PhoneStore(context: Context) {
             if (value.isEmpty()) remove(DISMISSALS) else putStringSet(DISMISSALS, value.map { (key, times) -> "${times.first}|${times.second}|$key" }.toSet())
         }
 
+    /** The watch's Do Not Disturb as last seen, and when it became so ([WatchDnd]); null before the first look. */
+    var dndLast: Boolean?
+        get() = if (prefs.contains(DND_LAST)) prefs.getBoolean(DND_LAST, false) else null
+        set(value) = prefs.edit { if (value == null) remove(DND_LAST) else putBoolean(DND_LAST, value) }
+
+    var dndChangedAt: Long
+        get() = prefs.getLong(DND_CHANGED_AT, 0)
+        set(value) = prefs.edit { putLong(DND_CHANGED_AT, value) }
+
     /** A device bonded for a pairing under way: its bond goes if the pairing never finishes (review, 17 Dec 2026). */
     var pendingBond: String?
         get() = prefs.getString(PENDING_BOND, null)
@@ -89,5 +98,7 @@ class PhoneStore(context: Context) {
         const val PENDING_BOND = "pending_bond"
         const val IO_SET = "io_capability_set"
         const val DISMISSALS = "pending_dismissals"
+        const val DND_LAST = "dnd_last"
+        const val DND_CHANGED_AT = "dnd_changed_at"
     }
 }

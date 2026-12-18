@@ -113,4 +113,23 @@
     <string name="title_settings_language">Język</string>
     <string name="language_system_default">Domyślny systemowy</string>
     <string name="title_settings_group_app">Aplikacja</string>
+    <!-- Notifications on the watch (SPEC §4.7.3, §4.7.4, §4.9) -->
+    <string name="header_on_watch">Na zegarku</string>
+    <string name="label_notifications">Powiadomienia</string>
+    <string name="value_all_apps">Wszystkie aplikacje</string>
+    <plurals name="value_apps_off">
+        <item quantity="one">%d aplikacja wyłączona</item>
+        <item quantity="few">%d aplikacje wyłączone</item>
+        <item quantity="many">%d aplikacji wyłączonych</item>
+        <item quantity="other">%d aplikacje wyłączone</item>
+    </plurals>
+    <string name="value_no_access">Brak dostępu</string>
+    <string name="title_no_notification_access">Brak dostępu do powiadomień</string>
+    <string name="msg_no_notification_access">Powiadomienia i sterowanie muzyką nie działają na zegarku.</string>
+    <string name="title_notifications">Powiadomienia</string>
+    <string name="hint_search_apps">Szukaj aplikacji</string>
+    <string name="content_description_clear_search">Wyczyść</string>
+    <string name="header_recent">Ostatnie</string>
+    <string name="header_all">Wszystkie</string>
+    <string name="label_no_apps">Brak aplikacji</string>
 </resources>

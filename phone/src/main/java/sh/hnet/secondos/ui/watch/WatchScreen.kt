@@ -26,10 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -38,7 +35,6 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
@@ -54,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -72,9 +69,12 @@ import sh.hnet.secondos.protocol.wire.DeviceState
 import sh.hnet.secondos.protocol.wire.WatchTimeStatus
 import sh.hnet.secondos.ui.components.ConfirmDestructiveDialog
 import sh.hnet.secondos.ui.components.DestructiveButton
+import sh.hnet.secondos.ui.components.NotificationAccessCard
+import sh.hnet.secondos.ui.components.ProblemCard
 import sh.hnet.secondos.ui.components.SettingsGroup
 import sh.hnet.secondos.ui.components.SettingsNavigationRow
 import sh.hnet.secondos.ui.components.TooltipIconButton
+import sh.hnet.secondos.ui.components.rememberNotificationAccess
 import sh.hnet.secondos.ui.components.settingsRowColors
 
 /**
@@ -82,7 +82,7 @@ import sh.hnet.secondos.ui.components.settingsRowColors
  * problem cards, the watch's sections, "Forget watch" last.
  */
 @Composable
-fun WatchScreen(onOpenSettings: () -> Unit, onOpenDisplay: () -> Unit, onOpenSystem: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
+fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onOpenDisplay: () -> Unit, onOpenSystem: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as SecondOSApplication
     val link = app.link
@@ -90,6 +90,8 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenDisplay: () -> Unit, onOpenSys
     val record by link.record.collectAsState()
     val device by link.watchDevice.collectAsState()
     val time by link.timeStatus.collectAsState()
+    val choices by app.choices.state.collectAsState()
+    val notificationAccess = rememberNotificationAccess()
     var forgetting by rememberSaveable { mutableStateOf(false) }
 
     // On screen the app tries to connect even without the system's presence report (LOGIKA-2 §4)
@@ -118,7 +120,24 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenDisplay: () -> Unit, onOpenSys
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Hero(state, watch, device)
-            ProblemCards(state, onAddAgain = { link.forgetThen(onAddAgain) })
+            ProblemCards(state, notificationAccess, onAddAgain = { link.forgetThen(onAddAgain) })
+            SettingsGroup(stringResource(R.string.header_on_watch)) {
+                row { shapes ->
+                    val off = choices?.disabled?.size ?: 0
+                    SettingsNavigationRow(
+                        shapes,
+                        if (notificationAccess) R.drawable.ic_notifications else R.drawable.ic_notifications_off,
+                        stringResource(R.string.label_notifications),
+                        supporting = when {
+                            !notificationAccess -> stringResource(R.string.value_no_access)
+                            off == 0 -> stringResource(R.string.value_all_apps)
+                            else -> pluralStringResource(R.plurals.value_apps_off, off, off)
+                        },
+                        error = !notificationAccess,
+                        onClick = onOpenNotifications,
+                    )
+                }
+            }
             SettingsGroup(stringResource(R.string.header_watch)) {
                 // The watch's own options, as its Settings groups them (owner, 17 Dec 2026)
                 row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_brightness_medium, stringResource(R.string.label_watch_display), onClick = onOpenDisplay) }
@@ -264,9 +283,20 @@ private fun InfoRow(shapes: androidx.compose.material3.ListItemShapes, @Drawable
     }
 }
 
-/** The family's problem cards, worst first (SPEC §4.7.4). */
+/** The family's problem cards, worst first, 8 dp apart (SPEC §4.7.4): the link's one, then the missing notification access. */
 @Composable
-private fun ProblemCards(state: LinkState, onAddAgain: () -> Unit) {
+private fun ProblemCards(state: LinkState, notificationAccess: Boolean, onAddAgain: () -> Unit) {
+    val linkProblem = state == LinkState.Forgotten || state == LinkState.NoPermission || state == LinkState.BluetoothOff || state is LinkState.Mismatch
+    if (!linkProblem && notificationAccess) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LinkProblemCard(state, onAddAgain)
+        if (!notificationAccess) NotificationAccessCard()
+    }
+}
+
+/** The card of what keeps the watch from connecting (SPEC §4.7.4); nothing for a state that is no problem. */
+@Composable
+private fun LinkProblemCard(state: LinkState, onAddAgain: () -> Unit) {
     val context = LocalContext.current
     val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
     val appPage = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }
@@ -285,35 +315,5 @@ private fun ProblemCards(state: LinkState, onAddAgain: () -> Unit) {
             }
         }
         else -> Unit
-    }
-}
-
-/** One problem, as the family's problem card (Clock's ProblemCard): icon, title and sentence, the one fixing action. */
-@Composable
-private fun ProblemCard(@DrawableRes icon: Int, title: String, text: String, button: String?, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive },
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(painterResource(icon), contentDescription = null)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
-                    Text(text, style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            button?.let {
-                Button(
-                    onClick = onClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
-                    modifier = Modifier.align(Alignment.End),
-                ) {
-                    Text(it)
-                }
-            }
-        }
     }
 }

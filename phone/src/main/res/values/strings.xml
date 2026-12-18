@@ -115,4 +115,21 @@
     <string name="language_name_en" translatable="false">English</string>
     <string name="language_name_pl" translatable="false">Polski</string>
     <string name="title_settings_group_app">App</string>
+    <!-- Notifications on the watch (SPEC §4.7.3, §4.7.4, §4.9) -->
+    <string name="header_on_watch">On the watch</string>
+    <string name="label_notifications">Notifications</string>
+    <string name="value_all_apps">All apps</string>
+    <plurals name="value_apps_off">
+        <item quantity="one">%d app off</item>
+        <item quantity="other">%d apps off</item>
+    </plurals>
+    <string name="value_no_access">No access</string>
+    <string name="title_no_notification_access">No access to notifications</string>
+    <string name="msg_no_notification_access">Notifications and music controls don’t work on the watch.</string>
+    <string name="title_notifications">Notifications</string>
+    <string name="hint_search_apps">Search apps</string>
+    <string name="content_description_clear_search">Clear</string>
+    <string name="header_recent">Recent</string>
+    <string name="header_all">All</string>
+    <string name="label_no_apps">No apps</string>
 </resources>

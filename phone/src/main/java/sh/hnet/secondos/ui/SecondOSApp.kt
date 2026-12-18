@@ -42,6 +42,7 @@ import sh.hnet.secondos.ui.add.ConnectScreen
 import sh.hnet.secondos.ui.add.ScannerScreen
 import sh.hnet.secondos.ui.add.WelcomeScreen
 import sh.hnet.secondos.ui.components.launchSnackbar
+import sh.hnet.secondos.ui.notifications.NotificationsScreen
 import sh.hnet.secondos.ui.settings.AboutScreen
 import sh.hnet.secondos.ui.settings.AppLicenseScreen
 import sh.hnet.secondos.ui.settings.LanguageScreen
@@ -151,6 +152,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.Watch> {
                         WatchScreen(
                             onOpenSettings = { open(Screen.Settings) },
+                            onOpenNotifications = { open(Screen.Notifications) },
                             onOpenDisplay = { open(Screen.WatchDisplay) },
                             onOpenSystem = { open(Screen.WatchSystem) },
                             onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
@@ -164,6 +166,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                             onOpenAbout = { open(Screen.About) },
                         )
                     }
+                    entry<Screen.Notifications> { NotificationsScreen(onBack = back) }
                     entry<Screen.WatchDisplay> { WatchDisplayScreen(onBack = back) }
                     entry<Screen.WatchSystem> { WatchSystemScreen(onBack = back) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }

@@ -56,7 +56,11 @@ import sh.hnet.secondos.protocol.wire.Forget
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.notifications.NotificationRelay
+import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.Hello
+import sh.hnet.secondos.protocol.wire.IconRequest
+import sh.hnet.secondos.protocol.wire.NotificationsWanted
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.Negotiation
 import sh.hnet.secondos.protocol.wire.OptionValue
@@ -97,15 +101,20 @@ sealed interface LinkState {
     data object Forgotten : LinkState
 }
 
-/** The services the phone speaks in stage 1 (LOGIKA-2 §5). */
-internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING)
+/** The services the phone speaks (stage 1, and the notifications of stage 2) (LOGIKA-2 §5). */
+internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS)
 
 /**
  * The link to the added watch (LOGIKA-2 §4–§6): connects while the system says the watch is near (or the app is on
  * screen), runs one encrypted session at a time, and keeps what the watch reports for the UI. One instance, in the
  * application.
  */
-class WatchLink(private val context: Context, private val store: WatchStore, private val keys: KeyVault) {
+class WatchLink(
+    private val context: Context,
+    private val store: WatchStore,
+    private val keys: KeyVault,
+    private val notifications: NotificationRelay,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
     private val random = SecureRandom()
     private val bluetooth: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -418,6 +427,9 @@ class WatchLink(private val context: Context, private val store: WatchStore, pri
                 Log.i(TAG, "Time asked by the watch: answered")
             }
             is WatchTimeStatus -> _timeStatus.value = message
+            is NotificationsWanted -> notifications.onWanted(message.wanted, session.sendMessage)
+            is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
+            is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is OptionsState -> {
                 _options.value = message.options
                 message.options.firstOrNull { it.key == sh.hnet.secondos.protocol.wire.OptionKeys.WATCH_NAME }?.stringValue?.let { name ->
@@ -574,6 +586,9 @@ class WatchLink(private val context: Context, private val store: WatchStore, pri
             secure.send(Codec.frame(message, ids.incrementAndGet(), replyTo))
         }
 
+        /** The same function object for the whole session: the notifications know their session by it. */
+        val sendMessage: suspend (Message) -> Unit = { send(it) }
+
         fun startPhoneEvents() {
             val time = receiver { intent ->
                 send(TimeChanged(zoneChanged = intent.action == Intent.ACTION_TIMEZONE_CHANGED))
@@ -616,6 +631,7 @@ class WatchLink(private val context: Context, private val store: WatchStore, pri
         fun close() {
             receivers.forEach { context.unregisterQuietly(it) }
             receivers = emptyList()
+            notifications.onSessionEnded(sendMessage)
             secure.close()
             ended.complete(Unit)
         }

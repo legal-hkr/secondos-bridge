@@ -17,6 +17,14 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- The apps listed on the Notifications page (SPEC §4.9): those with a launcher icon, not every package. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SecondOSApplication"
         android:allowBackup="false"
@@ -39,6 +47,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- The phone's notifications for the watch (LOGIKA-3 §4); the access comes with the watch role at pairing. -->
+        <service
+            android:name=".notifications.WatchListenerService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- Bound by the system while the watch is near (CompanionDeviceManager presence). -->
         <service

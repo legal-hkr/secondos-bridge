@@ -43,6 +43,7 @@ import sh.hnet.secondos.ui.add.ScannerScreen
 import sh.hnet.secondos.ui.add.WelcomeScreen
 import sh.hnet.secondos.ui.components.launchSnackbar
 import sh.hnet.secondos.ui.notifications.NotificationsScreen
+import sh.hnet.secondos.ui.replies.QuickRepliesScreen
 import sh.hnet.secondos.ui.settings.AboutScreen
 import sh.hnet.secondos.ui.settings.AppLicenseScreen
 import sh.hnet.secondos.ui.settings.LanguageScreen
@@ -153,6 +154,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                         WatchScreen(
                             onOpenSettings = { open(Screen.Settings) },
                             onOpenNotifications = { open(Screen.Notifications) },
+                            onOpenReplies = { open(Screen.Replies) },
                             onOpenDisplay = { open(Screen.WatchDisplay) },
                             onOpenSystem = { open(Screen.WatchSystem) },
                             onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
@@ -167,6 +169,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                         )
                     }
                     entry<Screen.Notifications> { NotificationsScreen(onBack = back) }
+                    entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchDisplay> { WatchDisplayScreen(onBack = back) }
                     entry<Screen.WatchSystem> { WatchSystemScreen(onBack = back) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }
@@ -180,7 +183,8 @@ fun SecondOSApp(startWithWatch: Boolean) {
             )
             // One host for every page, above the system's navigation area; over the adding pages' pinned button (88 dp,
             // as the family's over FormPage), elsewhere at the bottom as News's
-            val pinned = stack.lastOrNull() in ADDING
+            // and over the quick replies' main action, as News's over its lists'
+            val pinned = stack.lastOrNull().let { it in ADDING || it == Screen.Replies }
             SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (pinned) 88.dp else 0.dp)) { data ->
                 Snackbar(data, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.padding(horizontal = 12.dp))
             }

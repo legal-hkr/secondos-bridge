@@ -82,7 +82,7 @@ import sh.hnet.secondos.ui.components.settingsRowColors
  * problem cards, the watch's sections, "Forget watch" last.
  */
 @Composable
-fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onOpenDisplay: () -> Unit, onOpenSystem: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
+fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onOpenReplies: () -> Unit, onOpenDisplay: () -> Unit, onOpenSystem: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as SecondOSApplication
     val link = app.link
@@ -91,6 +91,7 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
     val device by link.watchDevice.collectAsState()
     val time by link.timeStatus.collectAsState()
     val choices by app.choices.state.collectAsState()
+    val replies by app.replies.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
     var forgetting by rememberSaveable { mutableStateOf(false) }
 
@@ -135,6 +136,16 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
                         },
                         error = !notificationAccess,
                         onClick = onOpenNotifications,
+                    )
+                }
+                row { shapes ->
+                    val count = replies?.size ?: 0
+                    SettingsNavigationRow(
+                        shapes,
+                        R.drawable.ic_quickreply,
+                        stringResource(R.string.label_quick_replies),
+                        supporting = replies?.let { pluralStringResource(R.plurals.value_replies, count, count) },
+                        onClick = onOpenReplies,
                     )
                 }
             }

@@ -1,5 +1,6 @@
 package sh.hnet.secondos.ui.components
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,7 +27,7 @@ import sh.hnet.secondos.R
 /**
  * A form dialog with one name field, as Music's and Clock's: the field focused with the keyboard
  * open and the current text all selected; Cancel and Save. [maxLength] for a shorter limit than the family's (the
- * watch's name: 30). The name is checked in the field
+ * watch's name: 30), [counter] to show how much of it is used. The name is checked in the field
  * ([problem] gives the sentence shown under it, or null); an empty name can't be saved.
  */
 @Composable
@@ -37,6 +38,7 @@ fun NameDialog(
     onDismiss: () -> Unit,
     problem: @Composable (String) -> String? = { null },
     maxLength: Int = MAX_NAME,
+    counter: Boolean = false,
     onConfirm: (String) -> Unit,
 ) {
     var value by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
@@ -56,7 +58,15 @@ fun NameDialog(
                 label = { Text(fieldLabel) },
                 singleLine = true,
                 isError = error != null,
-                supportingText = error?.let { { Text(it) } },
+                // M3's character counter at the field's end ("15/40"), where the limit is short enough to be met
+                supportingText = if (error != null || counter) {
+                    {
+                        Row {
+                            Text(error.orEmpty(), Modifier.weight(1f))
+                            if (counter) Text("${value.text.length}/$maxLength")
+                        }
+                    }
+                } else null,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { confirm() }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),

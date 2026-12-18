@@ -2,6 +2,10 @@ package sh.hnet.secondos.notifications
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -18,17 +22,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
+import sh.hnet.secondos.protocol.wire.ActionOutcome
+import sh.hnet.secondos.protocol.wire.ActionResult
 import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.NotificationLimits
 import sh.hnet.secondos.protocol.wire.NotificationPosted
 import sh.hnet.secondos.protocol.wire.NotificationRemoved
 import sh.hnet.secondos.protocol.wire.NotificationSet
+import sh.hnet.secondos.protocol.wire.PhoneAction
 import sh.hnet.secondos.protocol.wire.PhoneMessage
 import sh.hnet.secondos.protocol.wire.PhoneNotification
+import sh.hnet.secondos.protocol.wire.QuickReplies
+import sh.hnet.secondos.protocol.wire.RunAction
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.MessageDigest
@@ -38,12 +48,13 @@ import java.security.MessageDigest
  * (ongoing ones, those marked local only, group summaries, this app's own, another profile's, suspended or switched-off
  * apps), kept as the set the watch should have. While a session wants them the watch gets the newest
  * [NotificationLimits.SHOWN]: all of them without alerting when the session starts – so a removal missed without the
- * link repairs itself –, then every change.
+ * link repairs itself –, then every change. The watch runs a notification's actions and replies here ([onRunAction]),
+ * and gets the user's quick replies with every session.
  *
  * One event at a time, in order ([events]): the listener's callbacks, the session's messages and the delayed sends all
  * pass through it. Nothing of a notification's content is logged or kept on disk.
  */
-class NotificationRelay(private val context: Context, private val choices: AppChoices, private val scope: CoroutineScope) {
+class NotificationRelay(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val scope: CoroutineScope) {
     private val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     // Everything below belongs to the events' coroutine
@@ -55,6 +66,10 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     /** The keys the watch has been sent in this session. */
     private val onWatch = HashSet<String>()
     private var send: (suspend (Message) -> Unit)? = null
+
+    /** The session, whether or not it wants notifications: the quick replies go to it all the same. */
+    private var session: (suspend (Message) -> Unit)? = null
+    private val openOnPhone = OpenOnPhone(context)
     private val lastSent = HashMap<String, Long>()
     private val delayed = HashMap<String, Job>()
     private val icons = HashMap<String, Pair<String, ByteArray>>()
@@ -79,6 +94,11 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
                 }
             }
         }
+    }
+
+    init {
+        // Every change of the quick replies, and the list once it is read
+        scope.launch { replies.state.filterNotNull().collect { post { sendReplies() } } }
     }
 
     private fun post(event: suspend () -> Unit) {
@@ -142,12 +162,73 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
 
     /** The watch's switch, at the start of a session and when it changes. */
     fun onWanted(wanted: Boolean, send: suspend (Message) -> Unit) = post {
+        val started = session !== send
+        session = send
+        if (started) sendReplies()
         this.send = if (wanted) send else null
         if (wanted) sendAll()
     }
 
     fun onSessionEnded(send: suspend (Message) -> Unit) = post {
         if (this.send === send) this.send = null
+        if (session === send) session = null
+    }
+
+    private suspend fun sendReplies() {
+        val list = replies.state.value ?: return
+        val send = session ?: return
+        try {
+            send(QuickReplies(list.take(NotificationLimits.QUICK_REPLIES).map { it.take(NotificationLimits.REPLY) }))
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Quick replies not sent: too large")
+        }
+    }
+
+    /**
+     * The watch runs an action (LOGIKA-3 §4): the app's own intent is sent as Android's shade would send it, with the
+     * text for a reply. Only an action the watch was offered, still at its place under its title. An action that opens
+     * a screen can't from the background (D56): the phone shows a notification that does.
+     */
+    fun onRunAction(run: RunAction, send: suspend (Message) -> Unit) = post {
+        val outcome = try {
+            run(run)
+        } catch (e: RuntimeException) {
+            // Whatever a notification this code can't read throws: the watch gets its answer all the same (review)
+            ActionOutcome.FAILED
+        }
+        send(ActionResult(run.id, outcome.code))
+    }
+
+    private fun run(run: RunAction): ActionOutcome {
+        val service = listener ?: return ActionOutcome.FAILED
+        val offered = current[run.key]?.actions?.firstOrNull { it.index == run.index && it.title == run.title } ?: return ActionOutcome.GONE
+        val sbn = service.getActiveNotifications(arrayOf(run.key))?.firstOrNull() ?: return ActionOutcome.GONE
+        val action = sbn.notification.actions?.getOrNull(run.index) ?: return ActionOutcome.GONE
+        if (action(run.index, action) != offered) return ActionOutcome.GONE
+        val intent = action.actionIntent ?: return ActionOutcome.GONE
+        if (intent.isActivity) {
+            return if (openOnPhone.show(sbn.key, intent, offered.title, appName(sbn.packageName))) ActionOutcome.OPEN_ON_PHONE else ActionOutcome.FAILED
+        }
+        val fillIn = Intent()
+        if (offered.reply) {
+            // An intent that can't be filled in would run without the text
+            if (intent.isImmutable) return ActionOutcome.FAILED
+            val text = run.text?.take(NotificationLimits.REPLY)?.takeIf { it.isNotBlank() } ?: return ActionOutcome.FAILED
+            val inputs = action.remoteInputs.orEmpty().filter { !it.isDataOnly }
+            val input = inputs.firstOrNull() ?: return ActionOutcome.GONE
+            // As the watch got them (cut to the limit): the whole suggestion is what the app gets
+            val chosen = input.choices.orEmpty().firstOrNull { it.toString().take(NotificationLimits.CHOICE) == text }
+            val choice = chosen != null
+            if (!choice && !input.allowFreeFormInput) return ActionOutcome.FAILED
+            RemoteInput.addResultsToIntent(inputs.toTypedArray(), fillIn, Bundle().apply { putCharSequence(input.resultKey, chosen ?: text) })
+            RemoteInput.setResultsSource(fillIn, if (choice) RemoteInput.SOURCE_CHOICE else RemoteInput.SOURCE_FREE_FORM_INPUT)
+        }
+        return try {
+            intent.send(context, 0, fillIn)
+            ActionOutcome.DONE
+        } catch (e: PendingIntent.CanceledException) {
+            ActionOutcome.GONE
+        }
     }
 
     /**
@@ -308,7 +389,23 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
             subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.take(NotificationLimits.TITLE),
             postTime = sbn.postTime,
             alertOnce = n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0,
+            actions = n.actions.orEmpty().mapIndexedNotNull(::action).take(NotificationLimits.ACTIONS),
         )
+    }
+
+    /**
+     * An action as the watch gets it, or null for one it can't run: Android's own suggestions (contextual), one that
+     * asks for the phone to be unlocked first, one that wants a picture, a reply with nothing to choose or type.
+     */
+    private fun action(index: Int, action: Notification.Action): PhoneAction? {
+        if (action.actionIntent == null || action.isContextual || action.isAuthenticationRequired) return null
+        val title = action.title?.toString()?.trim()?.take(NotificationLimits.ACTION_TITLE)?.takeIf { it.isNotEmpty() } ?: return null
+        val inputs = action.remoteInputs.orEmpty()
+        if (inputs.isEmpty()) return PhoneAction(index, title)
+        val input = inputs.firstOrNull { !it.isDataOnly } ?: return null
+        val choices = input.choices.orEmpty().map { it.toString().take(NotificationLimits.CHOICE) }.filter { it.isNotBlank() }.take(NotificationLimits.CHOICES)
+        if (choices.isEmpty() && !input.allowFreeFormInput) return null
+        return PhoneAction(index, title, reply = true, choices = choices, freeForm = input.allowFreeFormInput)
     }
 
     private fun appName(packageName: String): String = try {

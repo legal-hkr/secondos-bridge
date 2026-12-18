@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Scanning the QR code on the watch's screen, asked when the scanner first opens. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- The notification that opens on the phone what an action run on the watch opens (D56); granted with the companion dialog. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- No Internet, location, contacts or storage (SPEC §2.6). -->
 
     <uses-feature android:name="android.software.companion_device_setup" android:required="true" />

@@ -132,4 +132,39 @@
     <string name="header_recent">Ostatnie</string>
     <string name="header_all">Wszystkie</string>
     <string name="label_no_apps">Brak aplikacji</string>
+
+    <!-- Quick replies (SPEC §4.7.3, §4.10) -->
+    <string name="label_quick_replies">Szybkie odpowiedzi</string>
+    <plurals name="value_replies">
+        <item quantity="one">%d odpowiedź</item>
+        <item quantity="few">%d odpowiedzi</item>
+        <item quantity="many">%d odpowiedzi</item>
+        <item quantity="other">%d odpowiedzi</item>
+    </plurals>
+    <string name="title_quick_replies">Szybkie odpowiedzi</string>
+    <string name="button_add_reply">Dodaj odpowiedź</string>
+    <string name="dialog_add_reply_title">Dodaj odpowiedź</string>
+    <string name="dialog_edit_reply_title">Edytuj odpowiedź</string>
+    <string name="label_reply">Odpowiedź</string>
+    <string name="error_reply_duplicate">Taka odpowiedź już istnieje</string>
+    <string name="content_description_delete">Usuń</string>
+    <string name="msg_reply_deleted">Usunięto odpowiedź (%s).</string>
+    <string name="button_undo">Cofnij</string>
+    <string name="label_restore_defaults">Przywróć domyślne</string>
+    <string name="dialog_reset_replies_title">Przywrócić domyślne odpowiedzi?</string>
+    <string name="dialog_reset_replies_text">Własne odpowiedzi zostaną usunięte. Zegarek dostanie pięć domyślnych.</string>
+    <string name="button_restore">Przywróć</string>
+    <string name="label_no_replies">Brak szybkich odpowiedzi</string>
+    <string name="reply_default_1">OK</string>
+    <string name="reply_default_2">Za chwilę oddzwonię</string>
+    <string name="reply_default_3">Jestem w drodze</string>
+    <string name="reply_default_4">Nie mogę teraz rozmawiać</string>
+    <string name="reply_default_5">Dziękuję</string>
+    <!-- Reordering for TalkBack (the family's) -->
+    <string name="label_move_up">Przesuń wyżej</string>
+    <string name="label_move_down">Przesuń niżej</string>
+    <string name="label_move_to_top">Przenieś na początek</string>
+    <string name="label_move_to_bottom">Przenieś na koniec</string>
+    <!-- The notification that opens what an action run on the watch opens (D56): its channel's name -->
+    <string name="channel_open_on_phone">Otwórz na telefonie</string>
 </resources>

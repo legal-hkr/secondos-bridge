@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-private val Context.notificationData: DataStore<Preferences> by preferencesDataStore("notifications")
+internal val Context.notificationData: DataStore<Preferences> by preferencesDataStore("notifications")
 
 /**
  * Which apps' notifications go to the watch (SPEC §4.9, D41): all of them unless switched off, a newly installed app

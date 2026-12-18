@@ -61,6 +61,7 @@ import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
+import sh.hnet.secondos.protocol.wire.RunAction
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.Negotiation
 import sh.hnet.secondos.protocol.wire.OptionValue
@@ -430,6 +431,7 @@ class WatchLink(
             is NotificationsWanted -> notifications.onWanted(message.wanted, session.sendMessage)
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
+            is RunAction -> notifications.onRunAction(message, session.sendMessage)
             is OptionsState -> {
                 _options.value = message.options
                 message.options.firstOrNull { it.key == sh.hnet.secondos.protocol.wire.OptionKeys.WATCH_NAME }?.stringValue?.let { name ->

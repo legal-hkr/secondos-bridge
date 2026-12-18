@@ -132,4 +132,37 @@
     <string name="header_recent">Recent</string>
     <string name="header_all">All</string>
     <string name="label_no_apps">No apps</string>
+
+    <!-- Quick replies (SPEC §4.7.3, §4.10) -->
+    <string name="label_quick_replies">Quick replies</string>
+    <plurals name="value_replies">
+        <item quantity="one">%d reply</item>
+        <item quantity="other">%d replies</item>
+    </plurals>
+    <string name="title_quick_replies">Quick replies</string>
+    <string name="button_add_reply">Add reply</string>
+    <string name="dialog_add_reply_title">Add reply</string>
+    <string name="dialog_edit_reply_title">Edit reply</string>
+    <string name="label_reply">Reply</string>
+    <string name="error_reply_duplicate">This reply already exists</string>
+    <string name="content_description_delete">Delete</string>
+    <string name="msg_reply_deleted">Reply deleted (%s).</string>
+    <string name="button_undo">Undo</string>
+    <string name="label_restore_defaults">Restore defaults</string>
+    <string name="dialog_reset_replies_title">Restore the default replies?</string>
+    <string name="dialog_reset_replies_text">Your own replies will be deleted. The watch gets the five default replies.</string>
+    <string name="button_restore">Restore</string>
+    <string name="label_no_replies">No quick replies</string>
+    <string name="reply_default_1">OK</string>
+    <string name="reply_default_2">I’ll call you back soon</string>
+    <string name="reply_default_3">On my way</string>
+    <string name="reply_default_4">Can’t talk now</string>
+    <string name="reply_default_5">Thanks</string>
+    <!-- Reordering for TalkBack (the family's) -->
+    <string name="label_move_up">Move up</string>
+    <string name="label_move_down">Move down</string>
+    <string name="label_move_to_top">Move to top</string>
+    <string name="label_move_to_bottom">Move to bottom</string>
+    <!-- The notification that opens what an action run on the watch opens (D56): its channel's name -->
+    <string name="channel_open_on_phone">Open on phone</string>
 </resources>

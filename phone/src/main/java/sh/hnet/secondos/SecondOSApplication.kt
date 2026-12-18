@@ -7,6 +7,7 @@ import sh.hnet.secondos.link.WatchLink
 import sh.hnet.secondos.link.WatchStore
 import sh.hnet.secondos.notifications.AppChoices
 import sh.hnet.secondos.notifications.NotificationRelay
+import sh.hnet.secondos.notifications.QuickReplyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +22,8 @@ class SecondOSApplication : Application() {
         private set
     lateinit var choices: AppChoices
         private set
+    lateinit var replies: QuickReplyStore
+        private set
     lateinit var notifications: NotificationRelay
         private set
 
@@ -31,7 +34,8 @@ class SecondOSApplication : Application() {
         store = WatchStore(this)
         val keys = KeyVault(this)
         choices = AppChoices(this, scope)
-        notifications = NotificationRelay(this, choices, scope)
+        replies = QuickReplyStore(this, scope)
+        notifications = NotificationRelay(this, choices, replies, scope)
         link = WatchLink(this, store, keys, notifications)
         pairing = Pairing(this, store, keys, link)
     }

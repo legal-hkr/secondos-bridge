@@ -56,9 +56,13 @@ import sh.hnet.secondos.protocol.wire.Forget
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.media.MediaRelay
 import sh.hnet.secondos.notifications.NotificationRelay
 import sh.hnet.secondos.notifications.PhoneDnd
+import sh.hnet.secondos.protocol.wire.BlobRequest
 import sh.hnet.secondos.protocol.wire.DismissNotification
+import sh.hnet.secondos.protocol.wire.MediaCommand
+import sh.hnet.secondos.protocol.wire.MediaWanted
 import sh.hnet.secondos.protocol.wire.DndState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
@@ -105,7 +109,7 @@ sealed interface LinkState {
 }
 
 /** The services the phone speaks (stage 1, and the notifications of stage 2) (LOGIKA-2 §5). */
-internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS)
+internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS)
 
 /**
  * The link to the added watch (LOGIKA-2 §4–§6): connects while the system says the watch is near (or the app is on
@@ -118,6 +122,7 @@ class WatchLink(
     private val keys: KeyVault,
     private val notifications: NotificationRelay,
     private val dnd: PhoneDnd,
+    private val media: MediaRelay,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
     private val random = SecureRandom()
@@ -437,6 +442,9 @@ class WatchLink(
                 dnd.onSession(session.sendMessage)
             }
             is DndState -> dnd.onRemote(message)
+            is MediaWanted -> media.onWanted(message.wanted, session.sendMessage)
+            is MediaCommand -> media.onCommand(message)
+            is BlobRequest -> media.onBlobRequested(message.hash, session.sendMessage)
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
@@ -643,6 +651,7 @@ class WatchLink(
             receivers = emptyList()
             notifications.onSessionEnded(sendMessage)
             dnd.onSessionEnded(sendMessage)
+            media.onSessionEnded(sendMessage)
             secure.close()
             ended.complete(Unit)
         }

@@ -6,7 +6,9 @@ import sh.hnet.secondos.link.KeyVault
 import sh.hnet.secondos.link.Pairing
 import sh.hnet.secondos.link.WatchLink
 import sh.hnet.secondos.link.WatchStore
+import sh.hnet.secondos.media.MediaRelay
 import sh.hnet.secondos.notifications.AppChoices
+import sh.hnet.secondos.notifications.AppIcons
 import sh.hnet.secondos.notifications.NotificationRelay
 import sh.hnet.secondos.notifications.PhoneDnd
 import sh.hnet.secondos.notifications.QuickReplyStore
@@ -30,6 +32,8 @@ class SecondOSApplication : Application() {
         private set
     lateinit var dnd: PhoneDnd
         private set
+    lateinit var media: MediaRelay
+        private set
     lateinit var backup: BackupManager
         private set
 
@@ -41,10 +45,12 @@ class SecondOSApplication : Application() {
         val keys = KeyVault(this)
         choices = AppChoices(this, scope)
         replies = QuickReplyStore(this, scope)
-        notifications = NotificationRelay(this, choices, replies, scope)
+        val icons = AppIcons(this)
+        notifications = NotificationRelay(this, choices, replies, icons, scope)
+        media = MediaRelay(this, icons, scope)
         dnd = PhoneDnd(this, choices, scope)
         backup = BackupManager(this, choices, replies)
-        link = WatchLink(this, store, keys, notifications, dnd)
+        link = WatchLink(this, store, keys, notifications, dnd, media)
         pairing = Pairing(this, store, keys, link)
     }
 }

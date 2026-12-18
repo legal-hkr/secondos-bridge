@@ -8,7 +8,6 @@ import android.app.RemoteInput
 import android.content.Intent
 import android.os.Bundle
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.PowerManager
 import android.os.Process
@@ -18,7 +17,6 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -41,9 +39,7 @@ import sh.hnet.secondos.protocol.wire.PhoneMessage
 import sh.hnet.secondos.protocol.wire.PhoneNotification
 import sh.hnet.secondos.protocol.wire.QuickReplies
 import sh.hnet.secondos.protocol.wire.RunAction
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.security.MessageDigest
 
 /**
  * The phone's notifications for the watch (LOGIKA-3 §4): what the notification listener sees, less what never goes
@@ -56,7 +52,7 @@ import java.security.MessageDigest
  * One event at a time, in order ([events]): the listener's callbacks, the session's messages and the delayed sends all
  * pass through it. Nothing of a notification's content is logged or kept on disk.
  */
-class NotificationRelay(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val scope: CoroutineScope) {
+class NotificationRelay(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val icons: AppIcons, private val scope: CoroutineScope) {
     private val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     // Everything below belongs to the events' coroutine
@@ -76,7 +72,6 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val lastSent = HashMap<String, Long>()
     private val delayed = HashMap<String, Job>()
-    private val icons = HashMap<String, Pair<String, ByteArray>>()
 
     init {
         scope.launch {
@@ -211,7 +206,7 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         if (action(run.index, action) != offered) return ActionOutcome.GONE
         val intent = action.actionIntent ?: return ActionOutcome.GONE
         if (intent.isActivity) {
-            return if (openOnPhone.show(sbn.key, intent, offered.title, appName(sbn.packageName))) ActionOutcome.OPEN_ON_PHONE else ActionOutcome.FAILED
+            return if (openOnPhone.show(sbn.key, intent, offered.title, icons.label(sbn.packageName))) ActionOutcome.OPEN_ON_PHONE else ActionOutcome.FAILED
         }
         val fillIn = Intent()
         if (offered.reply) {
@@ -252,7 +247,7 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     }
 
     fun onIconRequested(hash: String, send: suspend (Message) -> Unit) = post {
-        icons.values.firstOrNull { it.first == hash }?.let { send(IconData(hash, it.second)) }
+        icons.png(hash)?.let { send(IconData(hash, it)) }
     }
 
     // ---- Sending ----
@@ -374,8 +369,8 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         return PhoneNotification(
             key = sbn.key,
             packageName = sbn.packageName,
-            appName = appName(sbn.packageName).take(NotificationLimits.NAME),
-            iconHash = icon(sbn.packageName)?.first,
+            appName = icons.label(sbn.packageName).take(NotificationLimits.NAME),
+            iconHash = icons.hash(sbn.packageName),
             title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.take(NotificationLimits.TITLE),
             text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.take(NotificationLimits.TEXT),
             bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.take(NotificationLimits.BIG_TEXT),
@@ -416,23 +411,6 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         return PhoneAction(index, title, reply = true, choices = choices, freeForm = input.allowFreeFormInput)
     }
 
-    private fun appName(packageName: String): String = try {
-        val pm = context.packageManager
-        pm.getApplicationLabel(pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))).toString()
-    } catch (e: Exception) {
-        packageName
-    }
-
-    /** The app's icon as the watch gets it: its hash and the PNG, drawn once an app while the process lives. */
-    private fun icon(packageName: String): Pair<String, ByteArray>? = icons[packageName] ?: try {
-        val bitmap = context.packageManager.getApplicationIcon(packageName).toBitmap(NotificationLimits.ICON_PX, NotificationLimits.ICON_PX)
-        val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        val hash = MessageDigest.getInstance("SHA-256").digest(png).joinToString("") { "%02x".format(it) }
-        (hash to png).also { icons[packageName] = it }
-    } catch (e: Exception) {
-        null
-    }
-
     companion object {
         private const val TAG = "NotificationRelay"
         private const val UPDATE_INTERVAL_MS = 500L
@@ -446,8 +424,18 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
 class WatchListenerService : NotificationListenerService() {
     private val relay get() = (application as sh.hnet.secondos.SecondOSApplication).notifications
 
-    override fun onListenerConnected() = relay.onListenerConnected(this)
-    override fun onListenerDisconnected() = relay.onListenerDisconnected(this)
+    private val media get() = (application as sh.hnet.secondos.SecondOSApplication).media
+
+    override fun onListenerConnected() {
+        relay.onListenerConnected(this)
+        // Media sessions are shown to an app only while its listener is connected
+        media.onListenerConnected()
+    }
+
+    override fun onListenerDisconnected() {
+        relay.onListenerDisconnected(this)
+        media.onListenerDisconnected()
+    }
     override fun onNotificationPosted(sbn: StatusBarNotification) = relay.onPosted(sbn)
     override fun onNotificationRemoved(sbn: StatusBarNotification) = relay.onRemoved(sbn)
     override fun onNotificationRankingUpdate(rankingMap: RankingMap) = relay.onRankingChanged()

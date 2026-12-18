@@ -60,6 +60,9 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
     /** What the session's metadata was last made of: set again only when it changes (each change reaches every controller, with the picture – review). */
     private var published: List<Any?>? = null
 
+    /** What the session's extras were last made of. */
+    private var publishedExtras: Pair<String?, Boolean>? = null
+
     private val callback = object : MediaSession.Callback() {
         override fun onPlay() = command(MediaAction.PLAY)
         override fun onPause() = command(MediaAction.PAUSE)
@@ -182,6 +185,17 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
         }
         val cover = cover(now.coverHash)
         val icon = appIcon(now.iconHash)
+        // The phone app's name: a session has no field for whose it is. And whether the link is there: without it the
+        // state is the last one heard, not a pause the phone made. Before the metadata and the state, at whose
+        // change the launcher reads them
+        val extras = now.appName to (send == null)
+        if (extras != publishedExtras) {
+            publishedExtras = extras
+            session.setExtras(Bundle().apply {
+                putString(EXTRA_APP_NAME, extras.first)
+                putBoolean(EXTRA_AWAY, extras.second)
+            })
+        }
         val parts = listOf(now.title, now.artist, now.album, now.duration, now.appName, now.coverHash.takeIf { cover != null }, now.iconHash.takeIf { icon != null })
         if (parts != published) {
             published = parts
@@ -193,8 +207,6 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, if (now.duration > 0) now.duration else -1)
             cover?.let { metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
             icon?.let { metadata.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, it) }
-            // The phone app's name: a session has no field for whose it is. Before the metadata, whose change the launcher reads both at
-            session.setExtras(Bundle().apply { putString(EXTRA_APP_NAME, now.appName) })
             session.setMetadata(metadata.build())
         }
         var actions = 0L
@@ -248,6 +260,7 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
         state = null
         volume = null
         published = null
+        publishedExtras = null
         shownCover = null
         session?.release()
         session = null
@@ -259,6 +272,9 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
 
         /** The phone app's name, in the session's extras, for the launcher (its `Playback`). */
         private const val EXTRA_APP_NAME = "sh.hnet.watch.bridge.media.app"
+
+        /** The link to the phone is gone, in the session's extras, for the launcher. */
+        private const val EXTRA_AWAY = "sh.hnet.watch.bridge.media.away"
         private const val COVERS_KEPT = 8
         private const val MAX_COVER_PX = MediaLimits.COVER_PX * 2
         private val HASH = Regex("[0-9a-f]{64}")

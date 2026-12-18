@@ -328,6 +328,14 @@ enum class ActionOutcome(val code: Int) {
 @Serializable
 data class QuickReplies(@ProtoNumber(1) val replies: List<String> = emptyList()) : Message
 
+/**
+ * Do Not Disturb on one device, for the other to follow (LOGIKA-3 §7): whether it is on now and when that last
+ * changed there (wall-clock milliseconds; the watch takes its time from the phone). Sent by both at the start of a
+ * session and after every change; the newer change wins. Only the current state travels, schedules stay where they are.
+ */
+@Serializable
+data class DndState(@ProtoNumber(1) val on: Boolean = false, @ProtoNumber(2) @ProtoType(ProtoIntegerType.SIGNED) val changedAt: Long = 0) : Message
+
 /** What one notification may carry: a frame holds 64 KiB, and a watch shows little. */
 object NotificationLimits {
     /** How many the watch shows: Android allows a package 25 notifications, one is left free. The phone sends its newest. */
@@ -401,6 +409,7 @@ object Codec {
         entry<RunAction>(Service.NOTIFICATIONS, 8),
         entry<ActionResult>(Service.NOTIFICATIONS, 9),
         entry<QuickReplies>(Service.NOTIFICATIONS, 10),
+        entry<DndState>(Service.NOTIFICATIONS, 11),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

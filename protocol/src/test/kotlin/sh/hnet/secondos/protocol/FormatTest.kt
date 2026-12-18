@@ -22,6 +22,7 @@ import sh.hnet.secondos.protocol.wire.RunAction
 import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.DismissNotification
+import sh.hnet.secondos.protocol.wire.DndState
 import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.NotificationPosted
@@ -144,6 +145,8 @@ class FormatTest {
         assertEquals("0801120152180122017928 01".replace(" ", ""), Codec.protoBuf.encodeToByteArray(PhoneAction.serializer(), action).toHex())
         val withAction = PhoneNotification("k", "p", "A", actions = listOf(PhoneAction(0, "M")))
         assertEquals("0a016b1201701a0141ba010508001201 4d".replace(" ", ""), Codec.protoBuf.encodeToByteArray(PhoneNotification.serializer(), withAction).toHex())
+        assertEquals("08011004", hex(DndState(true, 2)))
+        assertEquals("", hex(DndState()))
         val run = RunAction(2, "k", 1, "Reply", "hi")
         assertEquals(run, Codec.decode(Codec.frame(run)))
     }

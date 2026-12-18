@@ -16,6 +16,16 @@ import sh.hnet.secondos.protocol.pairing.StartInfo
 import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.Hello
+import sh.hnet.secondos.protocol.wire.DismissNotification
+import sh.hnet.secondos.protocol.wire.IconData
+import sh.hnet.secondos.protocol.wire.IconRequest
+import sh.hnet.secondos.protocol.wire.NotificationPosted
+import sh.hnet.secondos.protocol.wire.NotificationRemoved
+import sh.hnet.secondos.protocol.wire.NotificationSet
+import sh.hnet.secondos.protocol.wire.NotificationsWanted
+import sh.hnet.secondos.protocol.wire.PhoneMessage
+import sh.hnet.secondos.protocol.wire.PhoneNotification
+import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.OptionsState
 import sh.hnet.secondos.protocol.wire.ServiceVersion
@@ -94,6 +104,27 @@ class FormatTest {
         assertEquals(Unsupported(9, 3), Codec.decode(Codec.decodeFrames(Codec.encodeFrames(listOf(frame))).single()))
         val time = TimeResponse(utcMillis = 1_000, zoneId = "Europe/Warsaw", offsetMillis = -3_600_000)
         assertEquals(time, Codec.decode(Codec.frame(time)))
+    }
+
+    /** Golden bytes of the notification service (LOGIKA-3 §3). */
+    @Test fun notificationsGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("0801", hex(NotificationsWanted(true)))
+        assertEquals("0a01610a0162", hex(NotificationSet(listOf("a", "b"))))
+        assertEquals("0a016b", hex(NotificationRemoved("k")))
+        assertEquals("0a016b", hex(DismissNotification("k")))
+        assertEquals("0a016b1004", hex(DismissNotification("k", postTime = 2)))
+        assertEquals("0a090a016b1201701a01411001", hex(NotificationPosted(PhoneNotification("k", "p", "A"), silent = true)))
+        assertEquals("0a016b1201701a0141a80106b00101", Codec.protoBuf.encodeToByteArray(PhoneNotification.serializer(), PhoneNotification("k", "p", "A", postTime = 3, alertOnce = true)).toHex())
+        assertEquals("0a016b1201701a0141", Codec.protoBuf.encodeToByteArray(PhoneNotification.serializer(), PhoneNotification("k", "p", "A")).toHex())
+        val full = PhoneNotification("k", "p", "A", time = 1_000, visibility = -1, importance = 4, dismissable = false, messages = listOf(PhoneMessage("S", "t", 2)))
+        assertEquals("0a016b1201701a014140d00f500468018001009a01080a015312017418 04".replace(" ", ""), Codec.protoBuf.encodeToByteArray(PhoneNotification.serializer(), full).toHex())
+        val posted = NotificationPosted(full)
+        assertEquals(posted, Codec.decode(Codec.frame(posted)))
+        assertEquals(Service.NOTIFICATIONS.id, Codec.frame(posted).service)
+        val icon = Codec.decode(Codec.frame(IconData("ab", byteArrayOf(1, 2)))) as IconData
+        assertArrayEquals(byteArrayOf(1, 2), icon.png)
+        assertEquals("0a026162", hex(IconRequest("ab")))
     }
 
     @Serializable

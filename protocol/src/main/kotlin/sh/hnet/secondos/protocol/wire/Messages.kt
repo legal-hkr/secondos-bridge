@@ -33,6 +33,7 @@ enum class Service(val id: Int, val version: Int) {
     TIME(2, 1),
     OPTIONS(3, 1),
     PAIRING(4, 1),
+    NOTIFICATIONS(5, 1),
 }
 
 // ---- Core (service 0) ----
@@ -186,6 +187,109 @@ object OptionKeys {
 @Serializable
 data class Forget(@ProtoNumber(1) val reason: Int = 0) : Message
 
+// ---- Notifications (service 5): the phone's notifications on the watch, the phone their owner (LOGIKA-3 §3) ----
+
+/**
+ * The watch's switch "Powiadomienia z telefonu": sent after Hello and when it changes. Wanted, the phone answers with
+ * a [NotificationSet] and a [NotificationPosted] for each notification it has; not wanted, it sends nothing more.
+ */
+@Serializable
+data class NotificationsWanted(@ProtoNumber(1) val wanted: Boolean) : Message
+
+/**
+ * The keys of every notification the phone has for the watch – its newest [NotificationLimits.SHOWN] – at the start of
+ * a session: the watch drops what isn't among them. With it a removal missed while the link was down repairs itself
+ * and nothing old comes back.
+ */
+@Serializable
+data class NotificationSet(@ProtoNumber(1) val keys: List<String> = emptyList()) : Message
+
+/**
+ * A new notification, or one that changed (the same [PhoneNotification.key]). [silent]: not news – the set sent again
+ * at the start of a session, or an older notification that has room on the watch now; the watch shows it without
+ * alerting.
+ */
+@Serializable
+data class NotificationPosted(@ProtoNumber(1) val notification: PhoneNotification, @ProtoNumber(2) val silent: Boolean = false) : Message
+
+/** Gone on the phone. */
+@Serializable
+data class NotificationRemoved(@ProtoNumber(1) val key: String) : Message
+
+/**
+ * Dismissed on the watch: the phone cancels it, unless it has posted a newer one under the same key since (a chat's
+ * next message): [postTime] is the [PhoneNotification.postTime] the watch saw.
+ */
+@Serializable
+data class DismissNotification(@ProtoNumber(1) val key: String, @ProtoNumber(2) @ProtoType(ProtoIntegerType.SIGNED) val postTime: Long = 0) : Message
+
+@Serializable
+data class PhoneNotification(
+    /** The phone's key of the notification (`StatusBarNotification.getKey`). */
+    @ProtoNumber(1) val key: String,
+    @ProtoNumber(2) val packageName: String,
+    @ProtoNumber(3) val appName: String,
+    /** The app icon's SHA-256 in hexadecimal: the watch asks for an icon it doesn't have ([IconRequest]). */
+    @ProtoNumber(4) val iconHash: String? = null,
+    @ProtoNumber(5) val title: String? = null,
+    @ProtoNumber(6) val text: String? = null,
+    @ProtoNumber(7) val bigText: String? = null,
+    @ProtoNumber(8) @ProtoType(ProtoIntegerType.SIGNED) val time: Long = 0,
+    @ProtoNumber(9) val category: String? = null,
+    /** Android's importance, 0–5 (`NotificationManager.IMPORTANCE_*`). */
+    @ProtoNumber(10) val importance: Int = 3,
+    @ProtoNumber(11) val group: String? = null,
+    @ProtoNumber(12) val sortKey: String? = null,
+    /** Android's lock screen visibility: 1 public, 0 private, −1 secret. */
+    @ProtoNumber(13) @ProtoType(ProtoIntegerType.SIGNED) val visibility: Int = 0,
+    @ProtoNumber(14) val publicTitle: String? = null,
+    @ProtoNumber(15) val publicText: String? = null,
+    /** False: Android doesn't let the phone app cancel it, so the watch doesn't offer to. */
+    @ProtoNumber(16) val dismissable: Boolean = true,
+    @ProtoNumber(17) val conversationTitle: String? = null,
+    @ProtoNumber(18) val groupConversation: Boolean = false,
+    @ProtoNumber(19) val messages: List<PhoneMessage> = emptyList(),
+    @ProtoNumber(20) val subText: String? = null,
+    /** When the phone last posted it (`StatusBarNotification.getPostTime`): its version, and what the newest are counted by. */
+    @ProtoNumber(21) @ProtoType(ProtoIntegerType.SIGNED) val postTime: Long = 0,
+    /** The app asked to alert only once (`Notification.FLAG_ONLY_ALERT_ONCE`): its changes don't alert again. */
+    @ProtoNumber(22) val alertOnce: Boolean = false,
+)
+
+/** One message of a conversation (`MessagingStyle`). [sender] absent: the phone's user. */
+@Serializable
+data class PhoneMessage(
+    @ProtoNumber(1) val sender: String? = null,
+    @ProtoNumber(2) val text: String,
+    @ProtoNumber(3) @ProtoType(ProtoIntegerType.SIGNED) val time: Long = 0,
+)
+
+/** The watch asks for an icon by its hash. */
+@Serializable
+data class IconRequest(@ProtoNumber(1) val hash: String) : Message
+
+/** An icon: a PNG, [NotificationLimits.ICON_PX] square. */
+@Serializable
+class IconData(@ProtoNumber(1) val hash: String, @ProtoNumber(2) val png: ByteArray) : Message
+
+/** What one notification may carry: a frame holds 64 KiB, and a watch shows little. */
+object NotificationLimits {
+    /** How many the watch shows: Android allows a package 25 notifications, one is left free. The phone sends its newest. */
+    const val SHOWN = 24
+    const val ICON_PX = 48
+
+    /** A key longer than this isn't sent at all: it can't be cut. */
+    const val KEY = 500
+
+    /** Names and labels: the app's name, the group, the sort key, the category. */
+    const val NAME = 200
+    const val TITLE = 200
+    const val TEXT = 500
+    const val BIG_TEXT = 4000
+    const val MESSAGES = 10
+    const val MESSAGE_TEXT = 1000
+}
+
 /**
  * One protocol frame inside the encrypted channel: which service and message type, an id, the id it answers, and
  * the message's own encoding. Several frames travel in one Noise message, each prefixed by its length (varint).
@@ -219,6 +323,13 @@ object Codec {
         entry<OptionsState>(Service.OPTIONS, 1),
         entry<SetOption>(Service.OPTIONS, 2),
         entry<Forget>(Service.PAIRING, 1),
+        entry<NotificationsWanted>(Service.NOTIFICATIONS, 1),
+        entry<NotificationSet>(Service.NOTIFICATIONS, 2),
+        entry<NotificationPosted>(Service.NOTIFICATIONS, 3),
+        entry<NotificationRemoved>(Service.NOTIFICATIONS, 4),
+        entry<DismissNotification>(Service.NOTIFICATIONS, 5),
+        entry<IconRequest>(Service.NOTIFICATIONS, 6),
+        entry<IconData>(Service.NOTIFICATIONS, 7),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

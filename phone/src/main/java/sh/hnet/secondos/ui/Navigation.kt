@@ -18,6 +18,8 @@ sealed interface Screen : NavKey {
     @Serializable data object WatchDisplay : Screen
     @Serializable data object WatchSystem : Screen
     @Serializable data object Language : Screen
+    @Serializable data object Backup : Screen
+    @Serializable data object Reset : Screen
     @Serializable data object About : Screen
     @Serializable data object Licenses : Screen
     @Serializable data object AppLicense : Screen

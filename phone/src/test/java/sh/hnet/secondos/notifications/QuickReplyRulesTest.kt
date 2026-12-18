@@ -26,4 +26,13 @@ class QuickReplyRulesTest {
         assertFalse(QuickReplyRules.duplicate(replies, "ok", except = 0))
         assertTrue(QuickReplyRules.duplicate(replies, "ok", except = 1))
     }
+
+    @Test fun aListFromOutsideIsKeptAsThePageWould() {
+        val long = "a".repeat(39) + " b"
+        assertEquals(listOf("OK", "a".repeat(39)), QuickReplyRules.sanitize(listOf(" OK\n", "ok", "", long, "a".repeat(39))))
+        // Not cut inside a character
+        val emoji = "a".repeat(39) + "\uD83D\uDE00"
+        assertEquals(listOf("a".repeat(39)), QuickReplyRules.sanitize(listOf(emoji)))
+        assertEquals(QuickReplyRules.MAX_COUNT, QuickReplyRules.sanitize(List(80) { "r$it" }).size)
+    }
 }

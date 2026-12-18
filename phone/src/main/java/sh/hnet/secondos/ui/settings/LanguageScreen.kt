@@ -34,7 +34,7 @@ fun currentLanguageTag(context: Context): String {
     return if (locales.isEmpty) "" else locales.get(0)?.language.orEmpty()
 }
 
-private fun setLanguage(context: Context, tag: String) {
+internal fun setLanguage(context: Context, tag: String) {
     context.getSystemService(LocaleManager::class.java).applicationLocales =
         if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
 }

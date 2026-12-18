@@ -8,6 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -47,6 +50,24 @@ class AppChoices(private val context: Context, private val scope: CoroutineScope
                 val disabled = prefs[DISABLED].orEmpty()
                 prefs[DISABLED] = if (enabled) disabled - packageName else disabled + packageName
             }
+        }
+    }
+
+    /**
+     * A backup restored, or the defaults ([disabled] empty, [dndTogether] on): replaces the choices and, unless null,
+     * the quick [replies]; the recent apps stay, they aren't a choice. One write, finished even when the page that
+     * asked goes away meanwhile (review: several writes could stop halfway). False when it couldn't be written.
+     */
+    suspend fun restore(disabled: Set<String>, dndTogether: Boolean, replies: List<String>?): Boolean = withContext(NonCancellable) {
+        try {
+            context.notificationData.edit { prefs ->
+                prefs[DISABLED] = disabled
+                prefs[DND_TOGETHER] = dndTogether
+                if (replies != null) prefs[QuickReplyStore.REPLIES] = QuickReplyRules.encode(replies)
+            }
+            true
+        } catch (e: IOException) {
+            false
         }
     }
 

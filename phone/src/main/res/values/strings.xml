@@ -170,4 +170,36 @@
     <string name="label_move_to_bottom">Move to bottom</string>
     <!-- The notification that opens what an action run on the watch opens (D56): its channel's name -->
     <string name="channel_open_on_phone">Open on phone</string>
+
+    <!-- Backup and restore, Reset (SPEC §4.12.4, §4.12.6; the family's pages and wording, from News) -->
+    <string name="title_settings_group_data">Data</string>
+    <string name="title_backup">Backup and restore</string>
+    <string name="desc_backup_row">Save to a file and restore</string>
+    <string name="msg_backup_intro">The backup holds the chosen apps and quick replies, but not the watch: on a new phone, you add it again.</string>
+    <string name="label_create_backup">Create backup</string>
+    <string name="label_saving_backup">Saving…</string>
+    <string name="label_last_backup">Last backup: %s</string>
+    <string name="label_no_backup">No backup yet</string>
+    <string name="label_restore_backup">Restore from backup</string>
+    <string name="desc_restore_backup">Replaces your chosen apps and quick replies</string>
+    <string name="title_restore_confirm">Restore this backup?</string>
+    <string name="msg_restore_from"><![CDATA[<b>%1$s</b> – made on %2$s with version %3$s.]]></string>
+    <string name="msg_restore_summary">Your current chosen apps and quick replies will be replaced. The watch and its settings will stay as they are.</string>
+    <string name="msg_backup_saved"><![CDATA[Backup saved as <b>%s</b>]]></string>
+    <string name="msg_restored">Settings restored</string>
+    <string name="error_backup_not_ours"><![CDATA[<b>%s</b> isn’t a SecondOS backup.]]></string>
+    <string name="error_backup_newer">This backup was made by a newer version of SecondOS. Update the app to restore it.</string>
+    <string name="error_backup_unreadable"><![CDATA[SecondOS couldn’t read <b>%s</b>.]]></string>
+    <string name="error_backup_write"><![CDATA[SecondOS couldn’t write <b>%s</b>.]]></string>
+    <string name="error_not_restored">SecondOS couldn’t save the settings.</string>
+    <string name="button_show">Show</string>
+    <string name="button_copy">Copy</string>
+    <string name="msg_copied">Copied</string>
+    <string name="title_settings_reset">Reset</string>
+    <string name="desc_settings_reset_row">The watch and its settings stay</string>
+    <string name="desc_settings_reset">All apps send notifications again, quick replies go back to the defaults and the app follows the system language. The watch and its settings stay.</string>
+    <string name="button_restore_defaults">Restore defaults</string>
+    <string name="title_confirm_restore_defaults">Restore defaults?</string>
+    <string name="msg_confirm_restore_defaults">All apps will send notifications again, quick replies will go back to the defaults, and the app will follow the system language. The watch and its settings will stay as they are.</string>
+    <string name="msg_defaults_restored">Default settings restored</string>
 </resources>

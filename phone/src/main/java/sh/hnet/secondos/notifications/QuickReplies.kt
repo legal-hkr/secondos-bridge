@@ -1,6 +1,8 @@
 package sh.hnet.secondos.notifications
 
 import android.content.Context
+import android.content.res.Configuration
+import android.os.LocaleList
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
@@ -35,11 +37,15 @@ class QuickReplyStore(private val context: Context, private val scope: Coroutine
 
     suspend fun reset() = update { defaults() }
 
-    private fun defaults(): List<String> = DEFAULTS.map(context::getString)
+    /** The five defaults; in [locales] when the app is about to speak another language than it does now. */
+    fun defaults(locales: LocaleList? = null): List<String> {
+        val texts = if (locales == null) context else context.createConfigurationContext(Configuration(context.resources.configuration).apply { setLocales(locales) })
+        return DEFAULTS.map(texts::getString)
+    }
 
-    private companion object {
+    internal companion object {
         val REPLIES = stringPreferencesKey("replies")
-        val DEFAULTS = listOf(R.string.reply_default_1, R.string.reply_default_2, R.string.reply_default_3, R.string.reply_default_4, R.string.reply_default_5)
+        private val DEFAULTS = listOf(R.string.reply_default_1, R.string.reply_default_2, R.string.reply_default_3, R.string.reply_default_4, R.string.reply_default_5)
     }
 }
 
@@ -53,6 +59,22 @@ object QuickReplyRules {
 
     /** One line, without the spaces around it. */
     fun clean(text: String): String = text.replace('\n', ' ').replace('\r', ' ').trim()
+
+    /**
+     * A list from outside (a backup) as the page would have kept it: one line each, no longer than [MAX_LENGTH] (and
+     * not cut inside a character), none blank, none twice, [MAX_COUNT] at most.
+     */
+    fun sanitize(replies: List<String>): List<String> {
+        val kept = ArrayList<String>()
+        for (reply in replies) {
+            var text = clean(reply).take(MAX_LENGTH)
+            if (text.isNotEmpty() && text.last().isHighSurrogate()) text = text.dropLast(1)
+            text = text.trim()
+            if (text.isNotEmpty() && !duplicate(kept, text)) kept += text
+            if (kept.size == MAX_COUNT) break
+        }
+        return kept
+    }
 
     /** [text] is on [replies] already, other than at [except] (the one being edited): the same words whatever their case. */
     fun duplicate(replies: List<String>, text: String, except: Int? = null): Boolean =

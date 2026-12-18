@@ -1,6 +1,7 @@
 package sh.hnet.secondos
 
 import android.app.Application
+import sh.hnet.secondos.backup.BackupManager
 import sh.hnet.secondos.link.KeyVault
 import sh.hnet.secondos.link.Pairing
 import sh.hnet.secondos.link.WatchLink
@@ -29,6 +30,8 @@ class SecondOSApplication : Application() {
         private set
     lateinit var dnd: PhoneDnd
         private set
+    lateinit var backup: BackupManager
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -40,6 +43,7 @@ class SecondOSApplication : Application() {
         replies = QuickReplyStore(this, scope)
         notifications = NotificationRelay(this, choices, replies, scope)
         dnd = PhoneDnd(this, choices, scope)
+        backup = BackupManager(this, choices, replies)
         link = WatchLink(this, store, keys, notifications, dnd)
         pairing = Pairing(this, store, keys, link)
     }

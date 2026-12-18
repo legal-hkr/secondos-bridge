@@ -47,7 +47,9 @@ import sh.hnet.secondos.ui.notifications.NotificationsScreen
 import sh.hnet.secondos.ui.replies.QuickRepliesScreen
 import sh.hnet.secondos.ui.settings.AboutScreen
 import sh.hnet.secondos.ui.settings.AppLicenseScreen
+import sh.hnet.secondos.ui.settings.BackupScreen
 import sh.hnet.secondos.ui.settings.LanguageScreen
+import sh.hnet.secondos.ui.settings.ResetScreen
 import sh.hnet.secondos.ui.settings.LicensesScreen
 import sh.hnet.secondos.ui.settings.SettingsScreen
 import sh.hnet.secondos.ui.settings.WhatsNewScreen
@@ -166,6 +168,8 @@ fun SecondOSApp(startWithWatch: Boolean) {
                         SettingsScreen(
                             onBack = back,
                             onOpenLanguage = { open(Screen.Language) },
+                            onOpenBackup = { open(Screen.Backup) },
+                            onOpenReset = { open(Screen.Reset) },
                             onOpenAbout = { open(Screen.About) },
                         )
                     }
@@ -175,6 +179,8 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.WatchDisplay> { WatchDisplayScreen(onBack = back) }
                     entry<Screen.WatchSystem> { WatchSystemScreen(onBack = back) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }
+                    entry<Screen.Backup> { BackupScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
+                    entry<Screen.Reset> { ResetScreen(onBack = back) }
                     entry<Screen.About> {
                         AboutScreen(onBack = back, onOpenWhatsNew = { open(Screen.WhatsNew) }, onOpenLicense = { open(Screen.AppLicense) }, onOpenLicenses = { open(Screen.Licenses) })
                     }

@@ -16,6 +16,15 @@ import sh.hnet.secondos.protocol.pairing.StartInfo
 import sh.hnet.secondos.protocol.wire.ActionOutcome
 import sh.hnet.secondos.protocol.wire.ActionResult
 import sh.hnet.secondos.protocol.wire.Codec
+import sh.hnet.secondos.protocol.wire.MediaWanted
+import sh.hnet.secondos.protocol.wire.MediaState
+import sh.hnet.secondos.protocol.wire.MediaPlayback
+import sh.hnet.secondos.protocol.wire.MediaCommand
+import sh.hnet.secondos.protocol.wire.MediaAction
+import sh.hnet.secondos.protocol.wire.BlobRequest
+import sh.hnet.secondos.protocol.wire.BlobLimits
+import sh.hnet.secondos.protocol.wire.BlobChunk
+import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.PhoneAction
 import sh.hnet.secondos.protocol.wire.QuickReplies
 import sh.hnet.secondos.protocol.wire.RunAction
@@ -149,6 +158,40 @@ class FormatTest {
         assertEquals("", hex(DndState()))
         val run = RunAction(2, "k", 1, "Reply", "hi")
         assertEquals(run, Codec.decode(Codec.frame(run)))
+    }
+
+    @Test fun mediaGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("0801", hex(MediaWanted(true)))
+        assertEquals("", hex(MediaState()))
+        assertEquals("0801 2a0154 40d00f 50e807 6801 8001 05".replace(" ", ""), hex(MediaState(state = 1, title = "T", duration = 2000, position = 1000, canPause = true, volume = 5)))
+        assertEquals(MediaPlayback.PAUSED, MediaState(state = 2).playback)
+        assertEquals(MediaPlayback.NONE, MediaState(state = 99).playback)
+        assertEquals("08051001", hex(MediaCommand(MediaAction.VOLUME.code, -1)))
+        assertEquals("0803", hex(MediaCommand(MediaAction.PREVIOUS.code)))
+        assertEquals(Service.MEDIA.id, Codec.frame(MediaWanted(false)).service)
+        assertEquals("0a026162", hex(BlobRequest("ab")))
+        assertEquals("0a0261621003 1801 22020102".replace(" ", ""), hex(BlobChunk("ab", 3, 1, byteArrayOf(1, 2))))
+        assertEquals(Service.BLOBS.id, Codec.frame(BlobRequest("ab")).service)
+    }
+
+    @Test fun aBlobComesTogetherOnlyWholeAndInOrder() {
+        val data = ByteArray(BlobLimits.CHUNK * 2 + 10) { (it % 251).toByte() }
+        val hash = BlobAssembler.hash(data)
+        val chunks = BlobAssembler.split(hash, data)
+        assertEquals(3, chunks.size)
+        val assembler = BlobAssembler()
+        assertNull(assembler.add(chunks[0]))
+        assertNull(assembler.add(chunks[1]))
+        assertArrayEquals(data, assembler.add(chunks[2]))
+        // Out of order, or under a wrong name: nothing
+        assertNull(assembler.add(chunks[1]))
+        assertNull(assembler.add(chunks[0]))
+        assertNull(assembler.add(chunks[2]))
+        val wrong = BlobAssembler.split("00", data)
+        assertNull(wrong.map { assembler.add(it) }.last())
+        // Sent again from the start, it comes together
+        assertArrayEquals(data, chunks.map { assembler.add(it) }.last())
     }
 
     @Serializable

@@ -34,6 +34,8 @@ enum class Service(val id: Int, val version: Int) {
     OPTIONS(3, 1),
     PAIRING(4, 1),
     NOTIFICATIONS(5, 1),
+    MEDIA(6, 1),
+    BLOBS(7, 1),
 }
 
 // ---- Core (service 0) ----
@@ -366,6 +368,134 @@ object NotificationLimits {
     const val QUICK_REPLIES = 50
 }
 
+// ---- Media (service 6): what the phone plays, controlled from the watch (LOGIKA-4 §2) ----
+
+/**
+ * The watch's switch "Sterowanie muzyką": sent after Hello and when it changes. Wanted, the phone answers with its
+ * [MediaState] and sends one at every change; not wanted, it sends nothing more.
+ */
+@Serializable
+data class MediaWanted(@ProtoNumber(1) val wanted: Boolean) : Message
+
+/**
+ * What the phone plays now, whole, at every change: the one media session the phone chose (the one playing; of
+ * several, the one that started last; of none, the one that played last). [state] [MediaPlayback.NONE]: nothing to
+ * control, and the other fields say nothing.
+ *
+ * [position] is where the playback is as this message leaves; the watch counts on from when it arrives, by [speed].
+ */
+@Serializable
+data class MediaState(
+    /** One of [MediaPlayback]'s codes. */
+    @ProtoNumber(1) val state: Int = 0,
+    @ProtoNumber(2) val packageName: String? = null,
+    @ProtoNumber(3) val appName: String? = null,
+    /** The app icon's SHA-256, as a notification's: asked for with [IconRequest]. */
+    @ProtoNumber(4) val iconHash: String? = null,
+    @ProtoNumber(5) val title: String? = null,
+    @ProtoNumber(6) val artist: String? = null,
+    @ProtoNumber(7) val album: String? = null,
+    /** Milliseconds; 0 when the length isn't known (a live stream). */
+    @ProtoNumber(8) val duration: Long = 0,
+    /** The cover's SHA-256 in hexadecimal: a [Blob] the watch asks for when it doesn't have it. */
+    @ProtoNumber(9) val coverHash: String? = null,
+    @ProtoNumber(10) val position: Long = 0,
+    @ProtoNumber(11) val speed: Float = 1f,
+    @ProtoNumber(12) val canPlay: Boolean = false,
+    @ProtoNumber(13) val canPause: Boolean = false,
+    @ProtoNumber(14) val canPrevious: Boolean = false,
+    @ProtoNumber(15) val canNext: Boolean = false,
+    @ProtoNumber(16) val volume: Int = 0,
+    /** 0: the volume can't be changed from here. */
+    @ProtoNumber(17) val volumeMax: Int = 0,
+    /**
+     * How long ago the playback stopped, in milliseconds, for a state that isn't playing: the watch shows a paused
+     * session only for a while, counted from the pause and not from when it heard of it.
+     */
+    @ProtoNumber(18) val pausedFor: Long = 0,
+) : Message {
+    val playback: MediaPlayback get() = MediaPlayback.entries.firstOrNull { it.code == state } ?: MediaPlayback.NONE
+}
+
+enum class MediaPlayback(val code: Int) { NONE(0), PLAYING(1), PAUSED(2), BUFFERING(3) }
+
+/** The watch controls the phone's playback: one of [MediaAction]'s codes; [steps] of volume for [MediaAction.VOLUME], up or down. */
+@Serializable
+data class MediaCommand(@ProtoNumber(1) val action: Int, @ProtoNumber(2) @ProtoType(ProtoIntegerType.SIGNED) val steps: Int = 0) : Message {
+    val mediaAction: MediaAction? get() = MediaAction.entries.firstOrNull { it.code == action }
+}
+
+enum class MediaAction(val code: Int) { PLAY(1), PAUSE(2), PREVIOUS(3), NEXT(4), VOLUME(5) }
+
+object MediaLimits {
+    const val TEXT = 200
+
+    /** The cover as the watch gets it: its screen's size, square. */
+    const val COVER_PX = 416
+}
+
+// ---- Blobs (service 7): data larger than a frame, named by its SHA-256 (LOGIKA-4 §2) ----
+
+/** The receiver doesn't have the data named [hash] (a cover) and asks for it. */
+@Serializable
+data class BlobRequest(@ProtoNumber(1) val hash: String) : Message
+
+/**
+ * A piece of the data named [hash]: [data] belongs at [offset] of [total] bytes. The pieces come in order; the
+ * receiver checks the whole against the hash. A sender that no longer has the data answers with [total] 0.
+ */
+@Serializable
+class BlobChunk(
+    @ProtoNumber(1) val hash: String,
+    @ProtoNumber(2) val total: Int = 0,
+    @ProtoNumber(3) val offset: Int = 0,
+    @ProtoNumber(4) val data: ByteArray = ByteArray(0),
+) : Message
+
+object BlobLimits {
+    /** A piece: well inside a frame's 64 KiB with the frame's own fields. */
+    const val CHUNK = 32 * 1024
+
+    /** The largest data sent at all. */
+    const val MAX = 1024 * 1024
+}
+
+/**
+ * Puts [BlobChunk]s together: one piece of data at a time for each hash, in order, checked against its hash when
+ * whole. Not thread-safe: its owner calls it from one place.
+ */
+class BlobAssembler {
+    private val parts = HashMap<String, java.io.ByteArrayOutputStream>()
+
+    /** The whole data when [chunk] completes it; null while more is to come, and for anything that doesn't fit (dropped). */
+    fun add(chunk: BlobChunk): ByteArray? {
+        if (chunk.total <= 0 || chunk.total > BlobLimits.MAX || chunk.offset < 0 || chunk.data.isEmpty()) {
+            parts.remove(chunk.hash)
+            return null
+        }
+        val buffer = if (chunk.offset == 0) java.io.ByteArrayOutputStream(chunk.total).also { parts[chunk.hash] = it } else parts[chunk.hash] ?: return null
+        if (buffer.size() != chunk.offset || chunk.offset + chunk.data.size > chunk.total) {
+            parts.remove(chunk.hash)
+            return null
+        }
+        buffer.write(chunk.data)
+        if (buffer.size() < chunk.total) return null
+        parts.remove(chunk.hash)
+        val whole = buffer.toByteArray()
+        return whole.takeIf { hash(it) == chunk.hash }
+    }
+
+    fun clear() = parts.clear()
+
+    companion object {
+        /** [data] as the pieces to send, in order. */
+        fun split(hash: String, data: ByteArray): List<BlobChunk> =
+            (data.indices step BlobLimits.CHUNK).map { offset -> BlobChunk(hash, data.size, offset, data.copyOfRange(offset, minOf(data.size, offset + BlobLimits.CHUNK))) }
+
+        fun hash(data: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    }
+}
+
 /**
  * One protocol frame inside the encrypted channel: which service and message type, an id, the id it answers, and
  * the message's own encoding. Several frames travel in one Noise message, each prefixed by its length (varint).
@@ -410,6 +540,11 @@ object Codec {
         entry<ActionResult>(Service.NOTIFICATIONS, 9),
         entry<QuickReplies>(Service.NOTIFICATIONS, 10),
         entry<DndState>(Service.NOTIFICATIONS, 11),
+        entry<MediaWanted>(Service.MEDIA, 1),
+        entry<MediaState>(Service.MEDIA, 2),
+        entry<MediaCommand>(Service.MEDIA, 3),
+        entry<BlobRequest>(Service.BLOBS, 1),
+        entry<BlobChunk>(Service.BLOBS, 2),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

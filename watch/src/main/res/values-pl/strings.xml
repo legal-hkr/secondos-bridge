@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="you">Ty</string>
+    <!-- The channels of a phone app's notifications, by the importance they have on the phone (the watch's Settings list them under the phone app) -->
+    <string name="channel_urgent">Pilne</string>
+    <string name="channel_default">Domyślne</string>
+    <string name="channel_silent">Ciche</string>
+    <string name="channel_minimized">Zminimalizowane</string>
+</resources>

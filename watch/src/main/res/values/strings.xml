@@ -2,4 +2,11 @@
 <resources>
     <!-- Seen only in the system's lists of apps -->
     <string name="app_name" translatable="false">SecondOS bridge</string>
+    <!-- The phone's user in a conversation of a phone notification (Android asks for a name; the launcher shows the user's messages without one) -->
+    <string name="you">You</string>
+    <!-- The channels of a phone app's notifications, by the importance they have on the phone -->
+    <string name="channel_urgent">Urgent</string>
+    <string name="channel_default">Default</string>
+    <string name="channel_silent">Silent</string>
+    <string name="channel_minimized">Minimized</string>
 </resources>

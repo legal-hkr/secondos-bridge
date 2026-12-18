@@ -21,6 +21,11 @@
     <!-- "Automatycznie" (Settings.Global.AUTO_TIME) on when a phone is paired: the phone sets the time from then on -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
+    <!-- Declared for the target SDK; Android 11 has no such permission and asks for none to post notifications -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The phone's notifications under the phone apps' names (android.substName; signature|privileged) -->
+    <uses-permission android:name="android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME"
+        tools:ignore="ProtectedPermissions" />
     <!-- The launcher's options that the phone sets too -->
     <uses-permission android:name="sh.hnet.watch.permission.OPTIONS" />
     <!-- No Internet. -->
@@ -32,6 +37,11 @@
         android:label="@string/app_name"
         android:persistent="true"
         tools:ignore="MissingApplicationIcon,DataExtractionRules">
+
+        <!-- A phone notification dismissed on the watch (its delete intent) -->
+        <receiver
+            android:name=".DismissReceiver"
+            android:exported="false" />
 
         <provider
             android:name=".LinkProvider"

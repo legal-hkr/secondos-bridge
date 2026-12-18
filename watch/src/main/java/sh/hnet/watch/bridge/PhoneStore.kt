@@ -41,6 +41,26 @@ class PhoneStore(context: Context) {
         get() = prefs.getBoolean(LinkContract.FLAG_ZONE, true)
         set(value) = prefs.edit { putBoolean(LinkContract.FLAG_ZONE, value) }
 
+    /** "Powiadomienia z telefonu" (S23): the watch shows the phone's notifications. On by default. */
+    var notificationsFromPhone: Boolean
+        get() = prefs.getBoolean(LinkContract.FLAG_NOTIFICATIONS, true)
+        set(value) = prefs.edit { putBoolean(LinkContract.FLAG_NOTIFICATIONS, value) }
+
+    /**
+     * Phone notifications dismissed on the watch without the link, by key: when, and the phone's post time the watch
+     * saw. Sent when the link is back (LOGIKA-3 §5).
+     */
+    var pendingDismissals: Map<String, Pair<Long, Long>>
+        get() = prefs.getStringSet(DISMISSALS, null).orEmpty().mapNotNull { entry ->
+            // "when|postTime|key": the key may hold any character, the two numbers none of '|'
+            val parts = entry.split('|', limit = 3)
+            if (parts.size != 3) return@mapNotNull null
+            parts[2] to ((parts[0].toLongOrNull() ?: return@mapNotNull null) to (parts[1].toLongOrNull() ?: return@mapNotNull null))
+        }.toMap()
+        set(value) = prefs.edit {
+            if (value.isEmpty()) remove(DISMISSALS) else putStringSet(DISMISSALS, value.map { (key, times) -> "${times.first}|${times.second}|$key" }.toSet())
+        }
+
     /** A device bonded for a pairing under way: its bond goes if the pairing never finishes (review, 17 Dec 2026). */
     var pendingBond: String?
         get() = prefs.getString(PENDING_BOND, null)
@@ -68,5 +88,6 @@ class PhoneStore(context: Context) {
         const val REMOVED = "removed_on_phone"
         const val PENDING_BOND = "pending_bond"
         const val IO_SET = "io_capability_set"
+        const val DISMISSALS = "pending_dismissals"
     }
 }

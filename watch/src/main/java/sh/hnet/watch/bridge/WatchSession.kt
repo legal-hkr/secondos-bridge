@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.hnet.secondos.protocol.handshake.HandshakeRefused
@@ -37,7 +38,11 @@ import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.Message
+import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.Negotiation
+import sh.hnet.secondos.protocol.wire.NotificationPosted
+import sh.hnet.secondos.protocol.wire.NotificationRemoved
+import sh.hnet.secondos.protocol.wire.NotificationSet
 import sh.hnet.secondos.protocol.wire.OpenMode
 import sh.hnet.secondos.protocol.wire.OptionKeys
 import sh.hnet.secondos.protocol.wire.OptionValue
@@ -60,8 +65,8 @@ import sh.hnet.secondos.protocol.crypto.CryptoFailure
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 
-/** The services the watch speaks in stage 1 (LOGIKA-2 §5). */
-private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING)
+/** The services the watch speaks (LOGIKA-2 §5, LOGIKA-3 §3). */
+private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS)
 
 /** How often the watch asks for the time while connected (LOGIKA-1 §6). */
 private const val TIME_INTERVAL_MS = 6 * 60 * 60_000L
@@ -93,6 +98,15 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The phone's static key this session was authenticated with. */
     @Volatile var phoneStatic: ByteArray? = null
         private set
+
+    /** The phone speaks the notification service too. */
+    private var notifications = false
+
+    /** What the notifications send: written by a coroutine of the session, so their callers (the main thread too) never wait for the link. */
+    private val outbox = Channel<Message>(Channel.UNLIMITED)
+
+    // The same function object for the whole session: the notifications know their session by it
+    private val sendNotification: (Message) -> Unit = { message -> if (outbox.trySend(message).isFailure) bridge.notifications.onNotDelivered(message) }
 
     /** Closed once: start() and close() run on different threads (review: receivers registered after close leaked). */
     private var closed = false
@@ -136,7 +150,10 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     if (pairing) bridge.onPairingFailed()
                     return
                 }
-                is Agreement.Agreed -> bridge.mismatch = null
+                is Agreement.Agreed -> {
+                    bridge.mismatch = null
+                    notifications = agreement.has(Service.NOTIFICATIONS)
+                }
             }
             watchdog.cancel()
             if (pairing && !bridge.commitPairing(accepted.offer, accepted.phoneStatic, socket.remoteDevice.address, remote.device?.name)) {
@@ -223,6 +240,11 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The periodic time request and the watch's own events; nothing once closed (start and close race, review). */
     private fun register(): Unit = synchronized(this) {
         if (closed) return
+        if (notifications) {
+            scope.launch(Dispatchers.IO) { for (message in outbox) if (!trySend(message)) bridge.notifications.onNotDelivered(message) }
+            // Here, under the lock close() takes: never registered after it closed (review)
+            bridge.notifications.onSessionUp(sendNotification)
+        }
         scope.launch {
             while (true) {
                 delay(TIME_INTERVAL_MS)
@@ -273,6 +295,10 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is TimeResponse -> onTime(message)
             is TimeChanged -> askTime()
             is SetOption -> setOption(message)
+            is NotificationSet -> bridge.notifications.onSet(message.keys)
+            is NotificationPosted -> bridge.notifications.onPosted(message.notification, message.silent)
+            is NotificationRemoved -> bridge.notifications.onRemoved(message.key)
+            is IconData -> bridge.notifications.onIcon(message)
             else -> Unit
         }
         return true
@@ -349,7 +375,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             launcher[OptionKeys.TAP_TO_WAKE]?.let { add(OptionValue(OptionKeys.TAP_TO_WAKE, boolValue = it)) }
             watchName()?.let { add(OptionValue(OptionKeys.WATCH_NAME, stringValue = it)) }
             add(OptionValue(OptionKeys.FROM_PHONE_TIME, boolValue = bridge.store.timeFromPhone, writable = false))
-            add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = false, available = false, writable = false))
+            add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = bridge.store.notificationsFromPhone, writable = false))
             add(OptionValue(OptionKeys.FROM_PHONE_MEDIA, boolValue = false, available = false, writable = false))
             add(OptionValue(OptionKeys.FROM_PHONE_HEALTH, boolValue = false, available = false, writable = false))
         }
@@ -375,13 +401,21 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     // ---- Sending, closing ----
 
     private fun send(message: Message, replyTo: Long = 0) {
-        val channel = secure ?: return
-        try {
+        trySend(message, replyTo)
+    }
+
+    /** False when the message didn't leave the watch. */
+    private fun trySend(message: Message, replyTo: Long = 0): Boolean {
+        val channel = secure ?: return false
+        return try {
             channel.send(Codec.frame(message, ids.incrementAndGet(), replyTo))
+            true
         } catch (e: IOException) {
             Log.i(TAG, "Send failed: ${e.javaClass.simpleName}")
+            false
         } catch (_: CryptoFailure) {
             // The session closed meanwhile (its cipher destroyed): a broadcast or a Settings change raced the close
+            false
         }
     }
 
@@ -389,7 +423,11 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         if (closed) return
         closed = true
         ready = false
+        bridge.notifications.onSessionDown(sendNotification)
         scope.cancel()
+        // What the notifications handed over and the link never took
+        outbox.close()
+        while (true) bridge.notifications.onNotDelivered(outbox.tryReceive().getOrNull() ?: break)
         receivers.forEach { r ->
             try {
                 context.unregisterReceiver(r)

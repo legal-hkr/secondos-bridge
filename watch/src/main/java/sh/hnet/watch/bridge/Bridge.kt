@@ -51,6 +51,7 @@ class Bridge(internal val context: Context) {
     val store = PhoneStore(context)
     val keys = KeyVault(context)
     val launcherOptions = LauncherOptionsClient(context)
+    val notifications = PhoneNotifications(context, store)
     private val peripheral = Peripheral(context, BridgeUuids.SERVICE, BridgeUuids.START, object : Peripheral.Listener {
         override fun startValue(psm: Int) = StartInfo(Versions.CORE, psm).encode()
         override fun onChannel(socket: BluetoothSocket) = accept(socket)
@@ -126,6 +127,8 @@ class Bridge(internal val context: Context) {
     }
 
     fun start() {
+        // A new process: whoever follows the state reads it again (the launcher's "phone not connected")
+        changed()
         ContextCompat.registerReceiver(context, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
         // A device bonded for a pairing that never finished (the process stopped meanwhile) loses its bond
         store.pendingBond?.let { pending -> if (pending != store.phoneAddress) removeBond(pending) }
@@ -464,6 +467,7 @@ class Bridge(internal val context: Context) {
         mismatch = null
         phoneBattery = null
         pairingUi = LinkContract.PAIRING_NONE
+        notifications.onForgotten()
         changed()
         return address
     }
@@ -492,12 +496,17 @@ class Bridge(internal val context: Context) {
         }
         putBoolean(LinkContract.FLAG_TIME, store.timeFromPhone)
         putBoolean(LinkContract.FLAG_ZONE, store.zoneFromPhone)
+        putBoolean(LinkContract.FLAG_NOTIFICATIONS, store.notificationsFromPhone)
     }
 
     fun setFlag(key: String, value: Boolean) {
         when (key) {
             LinkContract.FLAG_TIME -> store.timeFromPhone = value
             LinkContract.FLAG_ZONE -> store.zoneFromPhone = value
+            LinkContract.FLAG_NOTIFICATIONS -> {
+                store.notificationsFromPhone = value
+                notifications.onWantedChanged()
+            }
             else -> return
         }
         session?.onFlagsChanged()

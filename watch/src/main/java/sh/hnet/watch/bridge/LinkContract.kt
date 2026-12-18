@@ -1,9 +1,9 @@
 package sh.hnet.watch.bridge
 
 /**
- * The bridge's interface for Settings (LOGIKA-2 §15): `ContentResolver.call` on [AUTHORITY], behind the signature
+ * The bridge's interface for Settings and the launcher (LOGIKA-2 §15): `ContentResolver.call` on [AUTHORITY], behind the signature
  * permission `sh.hnet.watch.permission.BRIDGE`; changes are announced on `content://<authority>/state`. Settings keeps
- * a copy of these names (`sh.hnet.watch.settings.phone.LinkContract`); a change here is a change there.
+ * a copy of these names (`sh.hnet.watch.settings.phone.LinkContract`) and the launcher one of those it uses (`sh.hnet.watch.launcher.device.BridgeContract`): a change here is a change there.
  */
 object LinkContract {
     const val AUTHORITY = "sh.hnet.watch.bridge.link"
@@ -17,6 +17,9 @@ object LinkContract {
     const val IS_PAIRING = "is_pairing"
     const val FORGET = "forget"
     const val SET_FLAG = "set_flag"
+
+    /** For the launcher: the phone's quick replies in order, a string array under [VALUE]. */
+    const val QUICK_REPLIES = "quick_replies"
 
     // The state's keys
     const val PAIRED = "paired"
@@ -53,4 +56,12 @@ object LinkContract {
     const val FLAG_ZONE = "zone_from_phone"
     const val FLAG_NOTIFICATIONS = "from_phone_notifications"
     const val VALUE = "value"
+
+    // What the sender of a phone notification's action intent gets as the broadcast's result code (`PendingIntent.send`
+    // with an `OnFinished`), once the phone has answered
+    const val ACTION_DONE = 1
+
+    /** The action opens a screen: the phone shows a notification that opens it. */
+    const val ACTION_OPEN_ON_PHONE = 2
+    const val ACTION_FAILED = 3
 }

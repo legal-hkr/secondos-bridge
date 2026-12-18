@@ -20,6 +20,7 @@ class LinkProvider : ContentProvider() {
             LinkContract.KEEP_PAIRING -> Bundle().also { bridge.keepPairing() }
             LinkContract.STOP_PAIRING -> Bundle().also { bridge.stopPairing() }
             LinkContract.IS_PAIRING -> Bundle().apply { putBoolean(LinkContract.VALUE, arg != null && bridge.claimPairingBond(arg)) }
+            LinkContract.QUICK_REPLIES -> Bundle().apply { putStringArray(LinkContract.VALUE, bridge.notifications.quickReplies.toTypedArray()) }
             LinkContract.FORGET -> Bundle().also { bridge.forget() }
             LinkContract.SET_FLAG -> {
                 val key = arg ?: return null

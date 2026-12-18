@@ -28,6 +28,7 @@ import sh.hnet.secondos.protocol.handshake.PairingSecretFailed
 import sh.hnet.secondos.protocol.handshake.WatchHandshake
 import sh.hnet.secondos.protocol.link.SecureChannel
 import sh.hnet.secondos.protocol.link.StreamFrameChannel
+import sh.hnet.secondos.protocol.wire.ActionResult
 import sh.hnet.secondos.protocol.wire.Agreement
 import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
@@ -49,6 +50,7 @@ import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.OptionsState
 import sh.hnet.secondos.protocol.wire.Ping
 import sh.hnet.secondos.protocol.wire.Pong
+import sh.hnet.secondos.protocol.wire.QuickReplies
 import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.TimeChanged
@@ -299,6 +301,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is NotificationPosted -> bridge.notifications.onPosted(message.notification, message.silent)
             is NotificationRemoved -> bridge.notifications.onRemoved(message.key)
             is IconData -> bridge.notifications.onIcon(message)
+            is ActionResult -> bridge.notifications.onActionResult(message)
+            is QuickReplies -> bridge.notifications.onQuickReplies(message.replies)
             else -> Unit
         }
         return true

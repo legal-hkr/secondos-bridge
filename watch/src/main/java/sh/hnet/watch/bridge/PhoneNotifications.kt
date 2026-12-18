@@ -23,6 +23,12 @@ import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.NotificationLimits
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
 import sh.hnet.secondos.protocol.wire.PhoneNotification
+import android.app.RemoteInput
+import android.os.Build
+import sh.hnet.secondos.protocol.wire.ActionOutcome
+import sh.hnet.secondos.protocol.wire.ActionResult
+import sh.hnet.secondos.protocol.wire.PhoneAction
+import sh.hnet.secondos.protocol.wire.RunAction
 import java.io.File
 import java.security.MessageDigest
 
@@ -49,6 +55,14 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
     private var send: ((Message) -> Unit)? = null
     private var nextRepost = 0L
 
+    /** The actions sent to the phone, waiting for its answer: each holds its broadcast open for the launcher's result. */
+    private val running = HashMap<Int, BroadcastReceiver.PendingResult>()
+    private var lastAction = 0
+
+    /** The phone's quick replies, as it last sent them; the launcher asks for them ([LinkContract.QUICK_REPLIES]). */
+    @Volatile var quickReplies: List<String> = emptyList()
+        private set
+
     init {
         // A new process knows nothing of what the last one posted; the phone sends its set again with the session (review)
         manager.cancelAll()
@@ -74,13 +88,67 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
     /** The session ended. The notifications stay: the launcher marks the phone as not connected. */
     @Synchronized
     fun onSessionDown(send: (Message) -> Unit) {
-        if (this.send === send) this.send = null
+        if (this.send !== send) return
+        this.send = null
+        // No answer will come
+        running.keys.toList().forEach { finish(it, LinkContract.ACTION_FAILED) }
     }
 
     /** A message handed to a session that never left the watch: a dismissal waits for the next one. */
     @Synchronized
     fun onNotDelivered(message: Message) {
         if (message is DismissNotification && store.phoneKey != null) keep(message)
+        if (message is RunAction) finish(message.id, LinkContract.ACTION_FAILED)
+    }
+
+    // ---- Actions and replies (LOGIKA-3 §5): run on the phone, the result handed back to who sent the intent ----
+
+    /** The phone's quick replies, whole. */
+    @Synchronized
+    fun onQuickReplies(replies: List<String>) {
+        if (send == null) return
+        quickReplies = replies.take(NotificationLimits.QUICK_REPLIES).map { it.take(NotificationLimits.REPLY) }.filter { it.isNotBlank() }
+    }
+
+    /**
+     * An action's intent was sent (the launcher's button): the phone is asked to run it, and [result] stays open until
+     * it answers – the sender of the intent then gets one of [LinkContract]'s action results – or [ACTION_TIMEOUT_MS] pass.
+     * "Failed" means no answer too: the phone may have run an action whose answer never came.
+     */
+    @Synchronized
+    fun onAction(key: String, index: Int, title: String, text: String?, result: BroadcastReceiver.PendingResult) {
+        val send = send
+        // The action the intent was made for: a notification whose action at that place is another one by now has a
+        // new intent, and the old one runs nothing (review)
+        val action = shown[key]?.notification?.actions?.firstOrNull { it.index == index && it.title == title }
+        if (send == null || action == null) {
+            result.resultCode = LinkContract.ACTION_FAILED
+            result.finish()
+            return
+        }
+        val id = ++lastAction
+        running[id] = result
+        send(RunAction(id, key, index, action.title, text?.take(NotificationLimits.REPLY)))
+        handler.postDelayed({ synchronized(this) { finish(id, LinkContract.ACTION_FAILED) } }, ACTION_TIMEOUT_MS)
+    }
+
+    @Synchronized
+    fun onActionResult(result: ActionResult) {
+        finish(
+            result.id,
+            when (result.actionOutcome) {
+                ActionOutcome.DONE -> LinkContract.ACTION_DONE
+                ActionOutcome.OPEN_ON_PHONE -> LinkContract.ACTION_OPEN_ON_PHONE
+                ActionOutcome.GONE, ActionOutcome.FAILED -> LinkContract.ACTION_FAILED
+            },
+        )
+    }
+
+    /** Ends the broadcast of the action [id] with [code]; nothing for one that ended already. */
+    private fun finish(id: Int, code: Int) {
+        val result = running.remove(id) ?: return
+        result.resultCode = code
+        result.finish()
     }
 
     /** The switch "Powiadomienia z telefonu" changed. */
@@ -173,6 +241,8 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         manager.cancelAll()
         store.pendingDismissals = emptyMap()
         icons.listFiles()?.forEach { it.delete() }
+        running.keys.toList().forEach { finish(it, LinkContract.ACTION_FAILED) }
+        quickReplies = emptyList()
     }
 
     private fun removeAll() = shown.keys.toList().forEach(::remove)
@@ -220,6 +290,20 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
             // Android 11 has no "silent" for one post: a group's child that leaves the alert to its summary makes none,
             // the first time too (`NotificationManagerService.shouldMuteNotificationLocked`); and its changes none either
             builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY).setOnlyAlertOnce(true)
+        }
+        n.actions.take(NotificationLimits.ACTIONS).forEach { action ->
+            // No icon: the launcher shows an action by its words
+            val built = Notification.Action.Builder(null, action.title, actionIntent(n.key, action))
+            if (action.reply) {
+                built.addRemoteInput(
+                    RemoteInput.Builder(KEY_REPLY)
+                        .setLabel(action.title)
+                        .setChoices(action.choices.take(NotificationLimits.CHOICES).map { it.take(NotificationLimits.CHOICE) }.toTypedArray())
+                        .setAllowFreeFormInput(action.freeForm)
+                        .build(),
+                )
+            }
+            builder.addAction(built.build())
         }
         if (n.messages.isNotEmpty()) {
             val style = Notification.MessagingStyle(Person.Builder().setName(context.getString(R.string.you)).build())
@@ -289,6 +373,18 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    /**
+     * The intent of an action: to [ActionReceiver], one for each notification, action (its place and title) and kind.
+     * A reply's takes the text the launcher fills in, so it can't be immutable.
+     */
+    private fun actionIntent(key: String, action: PhoneAction): PendingIntent {
+        val data = Uri.Builder().scheme(ACTION_SCHEME).opaquePart(key)
+            .fragment(action.index.toString() + (if (action.reply) REPLY_MARK else "") + TITLE_SEPARATOR + action.title)
+            .build()
+        val mutability = if (!action.reply) PendingIntent.FLAG_IMMUTABLE else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        return PendingIntent.getBroadcast(context, 0, Intent(context, ActionReceiver::class.java).setData(data), mutability or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     companion object {
@@ -313,6 +409,22 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         private const val MAX_ICON_PX = NotificationLimits.ICON_PX * 2
         private val HASH = Regex("[0-9a-f]{64}")
         const val SCHEME = "phone-notification"
+        const val ACTION_SCHEME = "phone-action"
+
+        /** After the action's index in the intent's data: the action takes a text. */
+        const val REPLY_MARK = "r"
+
+        /** Between the action's place and its title in the intent's data. */
+        const val TITLE_SEPARATOR = "/"
+
+        /** The reply's text in the intent (`RemoteInput`'s result key). */
+        const val KEY_REPLY = "reply"
+
+        /**
+         * The launcher's button waits this long at most. Short: Android delivers ordered broadcasts one at a time, so
+         * others on the watch wait behind an action that gets no answer (review).
+         */
+        private const val ACTION_TIMEOUT_MS = 5_000L
     }
 }
 
@@ -321,5 +433,26 @@ class DismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val key = intent.data?.takeIf { it.scheme == PhoneNotifications.SCHEME }?.schemeSpecificPart ?: return
         (context.applicationContext as? BridgeApplication)?.bridge?.notifications?.onDismissed(key)
+    }
+}
+
+/**
+ * An action of a phone notification run on the watch (its intent; not exported): handed to the phone, the broadcast
+ * kept open until the phone answers, so whoever sent the intent gets the result ([LinkContract.ACTION_DONE]…).
+ */
+class ActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val data = intent.data?.takeIf { it.scheme == PhoneNotifications.ACTION_SCHEME } ?: return
+        val key = data.schemeSpecificPart ?: return
+        val fragment = data.fragment ?: return
+        val index = fragment.substringBefore(PhoneNotifications.TITLE_SEPARATOR).removeSuffix(PhoneNotifications.REPLY_MARK).toIntOrNull() ?: return
+        val title = fragment.substringAfter(PhoneNotifications.TITLE_SEPARATOR, "")
+        val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(PhoneNotifications.KEY_REPLY)?.toString()
+        val notifications = (context.applicationContext as? BridgeApplication)?.bridge?.notifications
+        if (notifications == null) {
+            resultCode = LinkContract.ACTION_FAILED
+            return
+        }
+        notifications.onAction(key, index, title, text, goAsync())
     }
 }

@@ -53,6 +53,7 @@ class Bridge(internal val context: Context) {
     val launcherOptions = LauncherOptionsClient(context)
     val notifications = PhoneNotifications(context, store)
     val dnd = WatchDnd(context, store)
+    val media = PhoneMedia(context, store, notifications::appIcon).also { media -> notifications.onIconKept = media::onIcon }
     private val peripheral = Peripheral(context, BridgeUuids.SERVICE, BridgeUuids.START, object : Peripheral.Listener {
         override fun startValue(psm: Int) = StartInfo(Versions.CORE, psm).encode()
         override fun onChannel(socket: BluetoothSocket) = accept(socket)
@@ -470,6 +471,7 @@ class Bridge(internal val context: Context) {
         phoneBattery = null
         pairingUi = LinkContract.PAIRING_NONE
         notifications.onForgotten()
+        media.onForgotten()
         changed()
         return address
     }
@@ -499,6 +501,7 @@ class Bridge(internal val context: Context) {
         putBoolean(LinkContract.FLAG_TIME, store.timeFromPhone)
         putBoolean(LinkContract.FLAG_ZONE, store.zoneFromPhone)
         putBoolean(LinkContract.FLAG_NOTIFICATIONS, store.notificationsFromPhone)
+        putBoolean(LinkContract.FLAG_MEDIA, store.mediaFromPhone)
     }
 
     fun setFlag(key: String, value: Boolean) {
@@ -508,6 +511,10 @@ class Bridge(internal val context: Context) {
             LinkContract.FLAG_NOTIFICATIONS -> {
                 store.notificationsFromPhone = value
                 notifications.onWantedChanged()
+            }
+            LinkContract.FLAG_MEDIA -> {
+                store.mediaFromPhone = value
+                media.onWantedChanged()
             }
             else -> return
         }

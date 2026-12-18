@@ -46,6 +46,11 @@ class PhoneStore(context: Context) {
         get() = prefs.getBoolean(LinkContract.FLAG_NOTIFICATIONS, true)
         set(value) = prefs.edit { putBoolean(LinkContract.FLAG_NOTIFICATIONS, value) }
 
+    /** "Sterowanie muzyką" (S23): the watch shows and controls what the phone plays. On by default. */
+    var mediaFromPhone: Boolean
+        get() = prefs.getBoolean(LinkContract.FLAG_MEDIA, true)
+        set(value) = prefs.edit { putBoolean(LinkContract.FLAG_MEDIA, value) }
+
     /**
      * Phone notifications dismissed on the watch without the link, by key: when, and the phone's post time the watch
      * saw. Sent when the link is back (LOGIKA-3 §5).

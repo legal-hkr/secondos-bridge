@@ -8,6 +8,7 @@ import android.app.Person
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.net.Uri
@@ -204,6 +205,7 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
             return
         }
         asked.remove(icon.hash)
+        onIconKept?.let { kept -> handler.post { kept(icon.hash) } }
         // One at a time, spaced: Android drops updates of a package that come faster than five a second
         shown.values.filter { it.notification.iconHash == icon.hash && !it.withIcon }.forEach { waiting ->
             val key = waiting.notification.key
@@ -356,6 +358,19 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
     }
 
     private fun hasIcon(hash: String?): Boolean = hash != null && hash.matches(HASH) && File(icons, hash).exists()
+
+    /** A phone app's icon for another use than a notification (what is played): as [icon], a bitmap. */
+    @Synchronized
+    fun appIcon(hash: String?): Bitmap? {
+        if (hash == null || !hash.matches(HASH)) return null
+        val file = File(icons, hash)
+        if (file.exists()) BitmapFactory.decodeFile(file.path)?.let { return it }
+        if (asked.add(hash)) send?.invoke(IconRequest(hash))
+        return null
+    }
+
+    /** Told, off this object's lock, the hash of an icon just kept. */
+    var onIconKept: ((String) -> Unit)? = null
 
     /** The icon kept under [hash]; one the watch doesn't have is asked for, once a session. */
     private fun icon(hash: String?): Icon? {

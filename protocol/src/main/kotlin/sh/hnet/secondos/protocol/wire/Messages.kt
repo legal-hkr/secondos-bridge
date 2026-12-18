@@ -254,6 +254,22 @@ data class PhoneNotification(
     @ProtoNumber(21) @ProtoType(ProtoIntegerType.SIGNED) val postTime: Long = 0,
     /** The app asked to alert only once (`Notification.FLAG_ONLY_ALERT_ONCE`): its changes don't alert again. */
     @ProtoNumber(22) val alertOnce: Boolean = false,
+    /** What the watch may do with it on the phone ([RunAction]), in the app's order. */
+    @ProtoNumber(23) val actions: List<PhoneAction> = emptyList(),
+)
+
+/**
+ * An action of a notification (`Notification.Action`). [index] is its place among the notification's actions on the
+ * phone, what [RunAction] names it by. [reply]: it takes a text (`RemoteInput`) – one of [choices], the app's own
+ * suggestions, or, with [freeForm], any text.
+ */
+@Serializable
+data class PhoneAction(
+    @ProtoNumber(1) val index: Int,
+    @ProtoNumber(2) val title: String,
+    @ProtoNumber(3) val reply: Boolean = false,
+    @ProtoNumber(4) val choices: List<String> = emptyList(),
+    @ProtoNumber(5) val freeForm: Boolean = false,
 )
 
 /** One message of a conversation (`MessagingStyle`). [sender] absent: the phone's user. */
@@ -272,6 +288,46 @@ data class IconRequest(@ProtoNumber(1) val hash: String) : Message
 @Serializable
 class IconData(@ProtoNumber(1) val hash: String, @ProtoNumber(2) val png: ByteArray) : Message
 
+/**
+ * The watch runs an action of the notification [key]: the phone sends the app's intent, with [text] for a reply, and
+ * answers with an [ActionResult] carrying the same [id]. The action is named by its [index] and [title] as the watch
+ * has them: a notification that changed meanwhile (a chat's next message) still takes it, one whose actions changed
+ * doesn't.
+ */
+@Serializable
+data class RunAction(
+    @ProtoNumber(1) val id: Int,
+    @ProtoNumber(2) val key: String,
+    @ProtoNumber(3) val index: Int = 0,
+    @ProtoNumber(4) val title: String = "",
+    @ProtoNumber(5) val text: String? = null,
+) : Message
+
+/** How a [RunAction] ended: one of [ActionOutcome]'s codes. */
+@Serializable
+data class ActionResult(@ProtoNumber(1) val id: Int, @ProtoNumber(2) val outcome: Int = 0) : Message {
+    val actionOutcome: ActionOutcome get() = ActionOutcome.entries.firstOrNull { it.code == outcome } ?: ActionOutcome.FAILED
+}
+
+enum class ActionOutcome(val code: Int) {
+    /** The app got the action. */
+    DONE(0),
+
+    /** The action opens a screen, which a phone doesn't let happen from the background: the phone shows a notification that opens it (D56). */
+    OPEN_ON_PHONE(1),
+
+    /** The notification is gone or changed meanwhile, or the app took the action back. */
+    GONE(2),
+    FAILED(3),
+}
+
+/**
+ * The user's ready replies, in their order (the phone app's "Szybkie odpowiedzi"): the whole list, at the start of a
+ * session and after every change. The watch offers them for any reply that takes free text.
+ */
+@Serializable
+data class QuickReplies(@ProtoNumber(1) val replies: List<String> = emptyList()) : Message
+
 /** What one notification may carry: a frame holds 64 KiB, and a watch shows little. */
 object NotificationLimits {
     /** How many the watch shows: Android allows a package 25 notifications, one is left free. The phone sends its newest. */
@@ -288,6 +344,18 @@ object NotificationLimits {
     const val BIG_TEXT = 4000
     const val MESSAGES = 10
     const val MESSAGE_TEXT = 1000
+
+    /** Android shows three actions; an app may add more. */
+    const val ACTIONS = 5
+    const val ACTION_TITLE = 50
+    const val CHOICES = 5
+
+    /** One of an app's suggestions: with the other limits a notification stays inside a frame whatever its letters. */
+    const val CHOICE = 200
+
+    /** A reply's text, a suggestion or what the user typed; a quick reply is shorter (the phone app's 40). */
+    const val REPLY = 1000
+    const val QUICK_REPLIES = 50
 }
 
 /**
@@ -330,6 +398,9 @@ object Codec {
         entry<DismissNotification>(Service.NOTIFICATIONS, 5),
         entry<IconRequest>(Service.NOTIFICATIONS, 6),
         entry<IconData>(Service.NOTIFICATIONS, 7),
+        entry<RunAction>(Service.NOTIFICATIONS, 8),
+        entry<ActionResult>(Service.NOTIFICATIONS, 9),
+        entry<QuickReplies>(Service.NOTIFICATIONS, 10),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

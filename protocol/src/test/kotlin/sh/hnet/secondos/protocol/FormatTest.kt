@@ -13,7 +13,12 @@ import sh.hnet.secondos.protocol.pairing.AdvertData
 import sh.hnet.secondos.protocol.pairing.NumericCode
 import sh.hnet.secondos.protocol.pairing.QrPayload
 import sh.hnet.secondos.protocol.pairing.StartInfo
+import sh.hnet.secondos.protocol.wire.ActionOutcome
+import sh.hnet.secondos.protocol.wire.ActionResult
 import sh.hnet.secondos.protocol.wire.Codec
+import sh.hnet.secondos.protocol.wire.PhoneAction
+import sh.hnet.secondos.protocol.wire.QuickReplies
+import sh.hnet.secondos.protocol.wire.RunAction
 import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.DismissNotification
@@ -125,6 +130,22 @@ class FormatTest {
         val icon = Codec.decode(Codec.frame(IconData("ab", byteArrayOf(1, 2)))) as IconData
         assertArrayEquals(byteArrayOf(1, 2), icon.png)
         assertEquals("0a026162", hex(IconRequest("ab")))
+    }
+
+    @Test fun actionsGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("08011201 6b 1802 220152 2a0174".replace(" ", ""), hex(RunAction(1, "k", index = 2, title = "R", text = "t")))
+        assertEquals("080112016b", hex(RunAction(1, "k")))
+        assertEquals("0807", hex(ActionResult(7)))
+        assertEquals("08071001", hex(ActionResult(7, ActionOutcome.OPEN_ON_PHONE.code)))
+        assertEquals(ActionOutcome.FAILED, ActionResult(7, 99).actionOutcome)
+        assertEquals("0a024f4b0a0141", hex(QuickReplies(listOf("OK", "A"))))
+        val action = PhoneAction(1, "R", reply = true, choices = listOf("y"), freeForm = true)
+        assertEquals("0801120152180122017928 01".replace(" ", ""), Codec.protoBuf.encodeToByteArray(PhoneAction.serializer(), action).toHex())
+        val withAction = PhoneNotification("k", "p", "A", actions = listOf(PhoneAction(0, "M")))
+        assertEquals("0a016b1201701a0141ba010508001201 4d".replace(" ", ""), Codec.protoBuf.encodeToByteArray(PhoneNotification.serializer(), withAction).toHex())
+        val run = RunAction(2, "k", 1, "Reply", "hi")
+        assertEquals(run, Codec.decode(Codec.frame(run)))
     }
 
     @Serializable

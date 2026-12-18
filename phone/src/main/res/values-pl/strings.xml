@@ -35,7 +35,7 @@
     <string name="label_disconnected">Rozłączono</string>
     <string name="label_forget_watch">Zapomnij zegarek</string>
     <string name="label_licenses">Licencje open source</string>
-    <string name="label_media_auto_desc">Pojawia się samo</string>
+    <string name="label_media_auto_desc">Pojawia się sam</string>
     <string name="label_media_controls">Ekran odtwarzania</string>
     <string name="label_mit_license">Licencja MIT</string>
     <string name="label_name">Nazwa</string>

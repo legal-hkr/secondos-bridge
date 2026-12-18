@@ -1,5 +1,6 @@
 package sh.hnet.secondos.notifications
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.os.Bundle
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.PowerManager
 import android.os.Process
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.RankingMap
@@ -70,6 +72,8 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     /** The session, whether or not it wants notifications: the quick replies go to it all the same. */
     private var session: (suspend (Message) -> Unit)? = null
     private val openOnPhone = OpenOnPhone(context)
+    private val power = context.getSystemService(PowerManager::class.java)
+    private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val lastSent = HashMap<String, Long>()
     private val delayed = HashMap<String, Job>()
     private val icons = HashMap<String, Pair<String, ByteArray>>()
@@ -286,8 +290,12 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     private suspend fun sendNow(key: String, silent: Boolean = false) {
         val notification = current[key] ?: return
         lastSent[key] = System.currentTimeMillis()
-        if (trySend(NotificationPosted(notification, silent))) onWatch += key
+        // Quiet while the phone is in use (D46): its user sees the notification there
+        if (trySend(NotificationPosted(notification, silent || phoneInUse()))) onWatch += key
     }
+
+    /** The screen is on and unlocked. */
+    private fun phoneInUse(): Boolean = power.isInteractive && !keyguard.isKeyguardLocked
 
     /**
      * A change of a notification the watch has: at most one every [UPDATE_INTERVAL_MS] a notification, the last

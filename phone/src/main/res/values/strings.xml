@@ -126,6 +126,11 @@
     <string name="value_no_access">No access</string>
     <string name="title_no_notification_access">No access to notifications</string>
     <string name="msg_no_notification_access">Notifications and music controls don’t work on the watch.</string>
+    <string name="title_no_dnd_access">No access to Do Not Disturb</string>
+    <string name="msg_no_dnd_access">The phone and the watch can’t share Do Not Disturb.</string>
+    <string name="label_dnd">Do Not Disturb</string>
+    <string name="value_dnd_together">Together with the phone</string>
+    <string name="label_apps">Apps</string>
     <string name="title_notifications">Notifications</string>
     <string name="hint_search_apps">Search apps</string>
     <string name="content_description_clear_search">Clear</string>

@@ -42,6 +42,7 @@ import sh.hnet.secondos.ui.add.ConnectScreen
 import sh.hnet.secondos.ui.add.ScannerScreen
 import sh.hnet.secondos.ui.add.WelcomeScreen
 import sh.hnet.secondos.ui.components.launchSnackbar
+import sh.hnet.secondos.ui.notifications.NotificationAppsScreen
 import sh.hnet.secondos.ui.notifications.NotificationsScreen
 import sh.hnet.secondos.ui.replies.QuickRepliesScreen
 import sh.hnet.secondos.ui.settings.AboutScreen
@@ -168,7 +169,8 @@ fun SecondOSApp(startWithWatch: Boolean) {
                             onOpenAbout = { open(Screen.About) },
                         )
                     }
-                    entry<Screen.Notifications> { NotificationsScreen(onBack = back) }
+                    entry<Screen.Notifications> { NotificationsScreen(onBack = back, onOpenApps = { open(Screen.NotificationApps) }) }
+                    entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchDisplay> { WatchDisplayScreen(onBack = back) }
                     entry<Screen.WatchSystem> { WatchSystemScreen(onBack = back) }

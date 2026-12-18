@@ -42,6 +42,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.text.Collator
+import androidx.compose.ui.res.pluralStringResource
+import sh.hnet.secondos.ui.components.SettingsGroup
+import sh.hnet.secondos.ui.components.SettingsNavigationRow
+import sh.hnet.secondos.ui.components.SettingsPage
 import sh.hnet.secondos.R
 import sh.hnet.secondos.SecondOSApplication
 import sh.hnet.secondos.notifications.AppRow
@@ -57,22 +61,64 @@ import sh.hnet.secondos.ui.components.SETTINGS_ROW_GAP
 import sh.hnet.secondos.ui.components.SettingsGroupHeader
 import sh.hnet.secondos.ui.components.TooltipIconButton
 import sh.hnet.secondos.ui.components.groupShapes
+import sh.hnet.secondos.ui.components.SettingsSwitchRow
+import sh.hnet.secondos.ui.components.openDndAccess
+import sh.hnet.secondos.ui.components.rememberDndAccess
 import sh.hnet.secondos.ui.components.rememberNotificationAccess
 import sh.hnet.secondos.ui.components.settingsRowColors
 
 /**
- * Notifications on the watch (SPEC §4.9, board 09): which apps' notifications go there. The problem card while the
- * app has no notification access, the family's search field (as Keyboard's learned words: the input alone under the
- * bar, filtering the list in place), then "Ostatnie" – the apps that posted in the last 7 days, newest first, with
- * when – and "Wszystkie", the rest A–Z. Every app is on unless switched off; a switch is saved at once and the relay
- * reads the same choices, so there is nothing to send or save here.
+ * Notifications on the watch (SPEC §4.9, board 09): the problem card while the app has no notification access, Do Not
+ * Disturb shared with the phone, and the way to the apps – on a page of their own (owner, 18 Dec 2026: the switch
+ * above a search field and a long list looked wrong).
  */
 @Composable
-fun NotificationsScreen(onBack: () -> Unit) {
+fun NotificationsScreen(onBack: () -> Unit, onOpenApps: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as SecondOSApplication
     val choices by app.choices.state.collectAsState()
     val access = rememberNotificationAccess()
+    val dndAccess = rememberDndAccess()
+    SettingsPage(title = stringResource(R.string.title_notifications), onBack = onBack) {
+        if (!access) NotificationAccessCard()
+        SettingsGroup {
+            row { shapes ->
+                // The user's choice as it is: without the access the watch's page says what doesn't work, and turning the
+                // switch on opens the system's page (SPEC §4.9; shown off without the access, it couldn't be turned off – review)
+                SettingsSwitchRow(
+                    shapes, R.drawable.ic_do_not_disturb_on, stringResource(R.string.label_dnd), choices?.dndTogether == true,
+                    { on ->
+                        app.choices.setDndTogether(on)
+                        if (on && !dndAccess) openDndAccess(context)
+                    },
+                    supporting = stringResource(R.string.value_dnd_together),
+                )
+            }
+            row { shapes ->
+                val off = choices?.disabled?.size ?: 0
+                SettingsNavigationRow(
+                    shapes,
+                    R.drawable.ic_apps,
+                    stringResource(R.string.label_apps),
+                    supporting = if (off == 0) stringResource(R.string.value_all_apps) else pluralStringResource(R.plurals.value_apps_off, off, off),
+                    onClick = onOpenApps,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The apps whose notifications go to the watch (SPEC §4.9): the family's search field (as Keyboard's learned words:
+ * the input alone under the bar, filtering the list in place), then "Ostatnie" – the apps that posted in the last 7
+ * days, newest first, with when – and "Wszystkie", the rest A–Z. Every app is on unless switched off; a switch is
+ * saved at once and the relay reads the same choices, so there is nothing to send or save here.
+ */
+@Composable
+fun NotificationAppsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext as SecondOSApplication
+    val choices by app.choices.state.collectAsState()
     val locale = LocalConfiguration.current.locales[0]
     val collator = remember(locale) { Collator.getInstance(locale) }
     val source = remember { NotifyingApps(app) }
@@ -103,12 +149,7 @@ fun NotificationsScreen(onBack: () -> Unit) {
     val toggle = { packageName: String, enabled: Boolean -> app.choices.setEnabled(packageName, enabled) }
 
     Box(Modifier.fillMaxSize().imePadding()) {
-        LazySettingsPage(title = stringResource(R.string.title_notifications), onBack = onBack, state = rememberLazyListState()) {
-            if (!access) {
-                item(key = "access") {
-                    Box(Modifier.padding(bottom = SETTINGS_GROUP_GAP)) { NotificationAccessCard() }
-                }
-            }
+        LazySettingsPage(title = stringResource(R.string.label_apps), onBack = onBack, state = rememberLazyListState()) {
             item(key = "search") {
                 // The input alone under the bar, as Keyboard's learned words and Clock's city search: the field carries the bar's container itself
                 SearchBarDefaults.InputField(

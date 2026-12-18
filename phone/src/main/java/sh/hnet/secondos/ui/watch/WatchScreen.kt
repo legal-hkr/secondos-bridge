@@ -69,7 +69,9 @@ import sh.hnet.secondos.protocol.wire.DeviceState
 import sh.hnet.secondos.protocol.wire.WatchTimeStatus
 import sh.hnet.secondos.ui.components.ConfirmDestructiveDialog
 import sh.hnet.secondos.ui.components.DestructiveButton
+import sh.hnet.secondos.ui.components.DndAccessCard
 import sh.hnet.secondos.ui.components.NotificationAccessCard
+import sh.hnet.secondos.ui.components.rememberDndAccess
 import sh.hnet.secondos.ui.components.ProblemCard
 import sh.hnet.secondos.ui.components.SettingsGroup
 import sh.hnet.secondos.ui.components.SettingsNavigationRow
@@ -93,6 +95,7 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
     val choices by app.choices.state.collectAsState()
     val replies by app.replies.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
+    val dndAccess = rememberDndAccess()
     var forgetting by rememberSaveable { mutableStateOf(false) }
 
     // On screen the app tries to connect even without the system's presence report (LOGIKA-2 §4)
@@ -121,7 +124,9 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Hero(state, watch, device)
-            ProblemCards(state, notificationAccess, onAddAgain = { link.forgetThen(onAddAgain) })
+            // The Do Not Disturb card only while it is shared (SPEC §4.7.4), and not beside the notification access card:
+            // Android takes that access away with notification access, and giving that one back brings it back
+            ProblemCards(state, notificationAccess, dndAccess = dndAccess || !notificationAccess || choices?.dndTogether != true, onAddAgain = { link.forgetThen(onAddAgain) })
             SettingsGroup(stringResource(R.string.header_on_watch)) {
                 row { shapes ->
                     val off = choices?.disabled?.size ?: 0
@@ -296,12 +301,13 @@ private fun InfoRow(shapes: androidx.compose.material3.ListItemShapes, @Drawable
 
 /** The family's problem cards, worst first, 8 dp apart (SPEC §4.7.4): the link's one, then the missing notification access. */
 @Composable
-private fun ProblemCards(state: LinkState, notificationAccess: Boolean, onAddAgain: () -> Unit) {
+private fun ProblemCards(state: LinkState, notificationAccess: Boolean, dndAccess: Boolean, onAddAgain: () -> Unit) {
     val linkProblem = state == LinkState.Forgotten || state == LinkState.NoPermission || state == LinkState.BluetoothOff || state is LinkState.Mismatch
-    if (!linkProblem && notificationAccess) return
+    if (!linkProblem && notificationAccess && dndAccess) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LinkProblemCard(state, onAddAgain)
         if (!notificationAccess) NotificationAccessCard()
+        if (!dndAccess) DndAccessCard()
     }
 }
 

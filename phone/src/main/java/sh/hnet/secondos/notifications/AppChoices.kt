@@ -3,6 +3,7 @@ package sh.hnet.secondos.notifications
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -18,9 +19,10 @@ internal val Context.notificationData: DataStore<Preferences> by preferencesData
 /**
  * Which apps' notifications go to the watch (SPEC §4.9, D41): all of them unless switched off, a newly installed app
  * too. [recent]: when each app last posted a notification, for the page's "Ostatnie" – the package and the time only,
- * nothing of a notification's content, kept for [RECENT_MS].
+ * nothing of a notification's content, kept for [RECENT_MS]. [dndTogether]: "Nie przeszkadzać – Razem z telefonem"
+ * (§4.9), on by default.
  */
-data class Choices(val disabled: Set<String> = emptySet(), val recent: Map<String, Long> = emptyMap()) {
+data class Choices(val disabled: Set<String> = emptySet(), val recent: Map<String, Long> = emptyMap(), val dndTogether: Boolean = true) {
     fun enabled(packageName: String) = packageName !in disabled
 }
 
@@ -34,6 +36,7 @@ class AppChoices(private val context: Context, private val scope: CoroutineScope
                     val time = entry.substringBefore('|').toLongOrNull() ?: return@mapNotNull null
                     entry.substringAfter('|') to time
                 }.toMap(),
+                dndTogether = prefs[DND_TOGETHER] ?: true,
             )
         }
         .stateIn(scope, SharingStarted.Eagerly, null)
@@ -45,6 +48,10 @@ class AppChoices(private val context: Context, private val scope: CoroutineScope
                 prefs[DISABLED] = if (enabled) disabled - packageName else disabled + packageName
             }
         }
+    }
+
+    fun setDndTogether(on: Boolean) {
+        scope.launch { context.notificationData.edit { prefs -> prefs[DND_TOGETHER] = on } }
     }
 
     /** [packageName] posted a notification at [time]; written at most once a minute an app. */
@@ -65,6 +72,7 @@ class AppChoices(private val context: Context, private val scope: CoroutineScope
     companion object {
         private val DISABLED = stringSetPreferencesKey("disabled")
         private val RECENT = stringSetPreferencesKey("recent")
+        private val DND_TOGETHER = booleanPreferencesKey("dnd_together")
         private const val WRITE_INTERVAL_MS = 60_000L
 
         /** "Ostatnie": the last 7 days (SPEC §4.9). */

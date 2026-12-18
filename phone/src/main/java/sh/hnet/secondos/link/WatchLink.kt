@@ -57,7 +57,9 @@ import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
 import sh.hnet.secondos.notifications.NotificationRelay
+import sh.hnet.secondos.notifications.PhoneDnd
 import sh.hnet.secondos.protocol.wire.DismissNotification
+import sh.hnet.secondos.protocol.wire.DndState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
@@ -115,6 +117,7 @@ class WatchLink(
     private val store: WatchStore,
     private val keys: KeyVault,
     private val notifications: NotificationRelay,
+    private val dnd: PhoneDnd,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
     private val random = SecureRandom()
@@ -428,7 +431,12 @@ class WatchLink(
                 Log.i(TAG, "Time asked by the watch: answered")
             }
             is WatchTimeStatus -> _timeStatus.value = message
-            is NotificationsWanted -> notifications.onWanted(message.wanted, session.sendMessage)
+            is NotificationsWanted -> {
+                notifications.onWanted(message.wanted, session.sendMessage)
+                // The watch speaks the notification service: Do Not Disturb, part of it, is shared from here on
+                dnd.onSession(session.sendMessage)
+            }
+            is DndState -> dnd.onRemote(message)
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
@@ -634,6 +642,7 @@ class WatchLink(
             receivers.forEach { context.unregisterQuietly(it) }
             receivers = emptyList()
             notifications.onSessionEnded(sendMessage)
+            dnd.onSessionEnded(sendMessage)
             secure.close()
             ended.complete(Unit)
         }

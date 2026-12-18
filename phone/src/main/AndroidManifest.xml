@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- The notification that opens on the phone what an action run on the watch opens (D56); granted with the companion dialog. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Do Not Disturb shared with the watch (SPEC §4.9): lets the user, or the companion dialog, give the app that access. A normal permission. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- No Internet, location, contacts or storage (SPEC §2.6). -->
 
     <uses-feature android:name="android.software.companion_device_setup" android:required="true" />

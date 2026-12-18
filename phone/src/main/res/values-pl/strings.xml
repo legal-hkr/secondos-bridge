@@ -126,6 +126,11 @@
     <string name="value_no_access">Brak dostępu</string>
     <string name="title_no_notification_access">Brak dostępu do powiadomień</string>
     <string name="msg_no_notification_access">Powiadomienia i sterowanie muzyką nie działają na zegarku.</string>
+    <string name="title_no_dnd_access">Brak dostępu do trybu „Nie przeszkadzać”</string>
+    <string name="msg_no_dnd_access">Tryb „Nie przeszkadzać” nie włącza się jednocześnie na obu urządzeniach.</string>
+    <string name="label_dnd">Nie przeszkadzać</string>
+    <string name="value_dnd_together">Razem z telefonem</string>
+    <string name="label_apps">Aplikacje</string>
     <string name="title_notifications">Powiadomienia</string>
     <string name="hint_search_apps">Szukaj aplikacji</string>
     <string name="content_description_clear_search">Wyczyść</string>

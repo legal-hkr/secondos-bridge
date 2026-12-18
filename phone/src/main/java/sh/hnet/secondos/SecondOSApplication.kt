@@ -7,6 +7,7 @@ import sh.hnet.secondos.link.WatchLink
 import sh.hnet.secondos.link.WatchStore
 import sh.hnet.secondos.notifications.AppChoices
 import sh.hnet.secondos.notifications.NotificationRelay
+import sh.hnet.secondos.notifications.PhoneDnd
 import sh.hnet.secondos.notifications.QuickReplyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,8 @@ class SecondOSApplication : Application() {
         private set
     lateinit var notifications: NotificationRelay
         private set
+    lateinit var dnd: PhoneDnd
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -36,7 +39,8 @@ class SecondOSApplication : Application() {
         choices = AppChoices(this, scope)
         replies = QuickReplyStore(this, scope)
         notifications = NotificationRelay(this, choices, replies, scope)
-        link = WatchLink(this, store, keys, notifications)
+        dnd = PhoneDnd(this, choices, scope)
+        link = WatchLink(this, store, keys, notifications, dnd)
         pairing = Pairing(this, store, keys, link)
     }
 }

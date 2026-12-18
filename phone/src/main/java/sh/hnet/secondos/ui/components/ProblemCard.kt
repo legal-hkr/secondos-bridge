@@ -19,6 +19,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import sh.hnet.secondos.SecondOSApplication
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,6 +94,42 @@ fun NotificationAccessCard() {
         stringResource(R.string.msg_no_notification_access),
         stringResource(R.string.button_open_settings),
     ) { openNotificationAccess(context) }
+}
+
+/**
+ * "Brak dostępu do trybu „Nie przeszkadzać”" (SPEC §4.7.4), shown only while Do Not Disturb is shared with the watch:
+ * its button opens the system's Do Not Disturb access page.
+ */
+@Composable
+fun DndAccessCard() {
+    val context = LocalContext.current
+    ProblemCard(
+        R.drawable.ic_do_not_disturb_off,
+        stringResource(R.string.title_no_dnd_access),
+        stringResource(R.string.msg_no_dnd_access),
+        stringResource(R.string.button_open_settings),
+    ) { openDndAccess(context) }
+}
+
+/** Whether the app holds Do Not Disturb access, checked again each time the page comes back to the front and when the system says it changed. */
+@Composable
+fun rememberDndAccess(): Boolean {
+    val dnd = (LocalContext.current.applicationContext as SecondOSApplication).dnd
+    LifecycleResumeEffect(Unit) {
+        dnd.refreshAccess()
+        onPauseOrDispose { }
+    }
+    val access by dnd.access.collectAsState()
+    return access
+}
+
+/** The system's Do Not Disturb access page, its list of apps: Android has no public page for one app. */
+fun openDndAccess(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+    } catch (_: ActivityNotFoundException) {
+        // No such page on this system: nothing to open
+    }
 }
 
 /** The system's notification access page of our listener; where the system has none, the list of every listener (SPEC §4.7.4). */

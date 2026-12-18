@@ -345,6 +345,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         val options = buildList {
             add(OptionValue(OptionKeys.ALWAYS_ON, boolValue = false, available = false))
             launcher[OptionKeys.WRIST_RAISE]?.let { add(OptionValue(OptionKeys.WRIST_RAISE, boolValue = it)) }
+            // From the launcher's options page (launcher LOGIKA §24); absent with an older launcher, so the phone hides the row
+            launcher[OptionKeys.TAP_TO_WAKE]?.let { add(OptionValue(OptionKeys.TAP_TO_WAKE, boolValue = it)) }
             watchName()?.let { add(OptionValue(OptionKeys.WATCH_NAME, stringValue = it)) }
             add(OptionValue(OptionKeys.FROM_PHONE_TIME, boolValue = bridge.store.timeFromPhone, writable = false))
             add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = false, available = false, writable = false))
@@ -357,6 +359,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private fun setOption(option: SetOption) {
         when (option.key) {
             OptionKeys.WRIST_RAISE -> option.boolValue?.let { bridge.launcherOptions.set(OptionKeys.WRIST_RAISE, it) }
+            OptionKeys.TAP_TO_WAKE -> option.boolValue?.let { bridge.launcherOptions.set(OptionKeys.TAP_TO_WAKE, it) }
             OptionKeys.WATCH_NAME -> option.stringValue?.trim()?.take(NAME_LIMIT)?.takeIf { it.isNotEmpty() }?.let { name ->
                 // Both names, as Settings' "Nazwa zegarka" sets them: Android's device name (what About shows) and
                 // Bluetooth's (owner's test, 17 Dec 2026: only Bluetooth's changed, About kept the old one)

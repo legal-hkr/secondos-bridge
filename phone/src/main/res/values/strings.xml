@@ -267,4 +267,6 @@
     <string name="msg_watch_backup_intro">The backup holds what is set here, in the watch’s settings. It doesn’t hold the PIN, Wi-Fi networks or paired devices.</string>
     <string name="error_watch_backup_in_app"><![CDATA[<b>%s</b> is a backup of a watch’s settings. Restore it in Watch › Settings › Backup and restore.]]></string>
     <string name="error_app_backup_in_watch"><![CDATA[<b>%s</b> is a backup of the app’s settings. Restore it in Settings › Backup and restore.]]></string>
+    <string name="msg_restore_watch_other"><![CDATA[This backup is of another watch: <b>%s</b>.]]></string>
+    <string name="msg_restore_watch_other_unnamed">This backup is of another watch.</string>
 </resources>

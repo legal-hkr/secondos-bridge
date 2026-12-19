@@ -33,10 +33,16 @@ data class WatchRecord(
     val lastSeen: Long,
     /** The watch said it forgot this phone, or refused it as unknown (SPEC §4.7.4). */
     val forgottenByWatch: Boolean,
+    /**
+     * Which watch this is, as the watch says (`OptionKeys.ABOUT_ID`: a digest of its serial number, not the number):
+     * what is kept by watch – its settings' backup – is kept under it. Null until the watch has said, or for one
+     * that doesn't.
+     */
+    val watchId: String? = null,
 ) {
     override fun equals(other: Any?) = other is WatchRecord && associationId == other.associationId && address == other.address && deviceAddress == other.deviceAddress &&
         watchKey.contentEquals(other.watchKey) && name == other.name && model == other.model && manufacturer == other.manufacturer &&
-        systemVersion == other.systemVersion && lastSeen == other.lastSeen && forgottenByWatch == other.forgottenByWatch
+        systemVersion == other.systemVersion && lastSeen == other.lastSeen && forgottenByWatch == other.forgottenByWatch && watchId == other.watchId
 
     override fun hashCode() = associationId
 }
@@ -63,6 +69,7 @@ class WatchStore(private val context: Context) {
             record.systemVersion?.let { v -> it[SYSTEM_VERSION] = v } ?: it.remove(SYSTEM_VERSION)
             it[LAST_SEEN] = record.lastSeen
             it[FORGOTTEN] = record.forgottenByWatch
+            record.watchId?.let { v -> it[WATCH_ID] = v } ?: it.remove(WATCH_ID)
         }
     }
 
@@ -82,7 +89,7 @@ class WatchStore(private val context: Context) {
         val id = p[ASSOCIATION] ?: return null
         val address = p[ADDRESS] ?: return null
         val key = p[KEY]?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return null
-        return WatchRecord(id, address, p[DEVICE_ADDRESS] ?: address, key, p[NAME], p[MODEL], p[MANUFACTURER], p[SYSTEM_VERSION], p[LAST_SEEN] ?: 0L, p[FORGOTTEN] ?: false)
+        return WatchRecord(id, address, p[DEVICE_ADDRESS] ?: address, key, p[NAME], p[MODEL], p[MANUFACTURER], p[SYSTEM_VERSION], p[LAST_SEEN] ?: 0L, p[FORGOTTEN] ?: false, p[WATCH_ID])
     }
 
     private companion object {
@@ -96,5 +103,6 @@ class WatchStore(private val context: Context) {
         val SYSTEM_VERSION = stringPreferencesKey("system_version")
         val LAST_SEEN = longPreferencesKey("last_seen")
         val FORGOTTEN = booleanPreferencesKey("forgotten_by_watch")
+        val WATCH_ID = stringPreferencesKey("watch_id")
     }
 }

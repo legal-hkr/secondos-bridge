@@ -19,6 +19,14 @@ data class WatchBackupFile(
     val appVersionCode: Long,
     /** ISO 8601, UTC. */
     val createdAt: String,
+    /**
+     * The watch the backup was made from (owner's D87): which one it is – a digest the watch makes of its serial
+     * number, the same for that watch whatever is reset – and its name and model then, for a person. A backup of
+     * another watch can be restored (D88): the confirmation says whose it is.
+     */
+    val watchId: String? = null,
+    val watchName: String? = null,
+    val watchModel: String? = null,
     /** The watch's SecondOS version when the backup was made, for whoever reads the file. */
     val watchSystem: String? = null,
     val options: List<WatchBackupOption> = emptyList(),
@@ -44,6 +52,21 @@ data class WatchBackupOption(val key: String, val bool: Boolean? = null, val num
 data class WatchRestorePlan(val wanted: List<WatchBackupOption>, val changes: List<SetOption>, val left: List<String>)
 
 object WatchBackup {
+    /** A watch's identifier as a watch writes one (lower-case hexadecimal), or null: from the link or a file, it is whatever was sent. */
+    fun id(value: String?): String? = value?.takeIf { ID.matches(it) }
+
+    /**
+     * The backup is of another watch than [watch]: known only when both say which they are – an older file, or a
+     * watch that doesn't say, can't be told apart, and nothing is claimed.
+     */
+    fun ofAnother(backup: WatchBackupFile, watch: String?): Boolean {
+        val made = id(backup.watchId) ?: return false
+        return id(watch)?.let { it != made } ?: false
+    }
+
+    /** "secondos_watch_1a2b3c4d_backup_20261219_142005.json": the watch's identifier, shortened, tells the backups of several watches apart. */
+    fun fileName(watch: String?, stamp: String): String = "secondos_watch_${id(watch)?.let { it.take(ID_IN_NAME) + "_" }.orEmpty()}backup_$stamp.json"
+
     /**
      * Whether [key] is one a backup keeps: a key as the link writes them; not what the watch only tells of itself
      * (also when a watch forgets to say so), and not a state of the moment – battery saver on or off is where the
@@ -124,6 +147,8 @@ object WatchBackup {
     }.map { it.key }
 
     private val KEY = Regex("[a-z][a-z0-9_]{0,63}")
+    private val ID = Regex("[0-9a-f]{8,64}")
+    private const val ID_IN_NAME = 8
     private const val TOLD = "about_"
     private val STATES = setOf(OptionKeys.BATTERY_SAVER)
     private const val MAX_OPTIONS = 200

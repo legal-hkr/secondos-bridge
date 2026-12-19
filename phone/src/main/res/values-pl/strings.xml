@@ -266,4 +266,6 @@
     <string name="msg_watch_backup_intro">Kopia obejmuje to, co ustawia się tutaj, w ustawieniach zegarka. Nie obejmuje kodu PIN, sieci Wi-Fi ani sparowanych urządzeń.</string>
     <string name="error_watch_backup_in_app"><![CDATA[Plik <b>%s</b> to kopia ustawień zegarka. Przywróć ją w sekcji Zegarek › Ustawienia › Kopia zapasowa.]]></string>
     <string name="error_app_backup_in_watch"><![CDATA[Plik <b>%s</b> to kopia ustawień aplikacji. Przywróć ją w Ustawieniach › Kopia zapasowa.]]></string>
+    <string name="msg_restore_watch_other"><![CDATA[To kopia innego zegarka: <b>%s</b>.]]></string>
+    <string name="msg_restore_watch_other_unnamed">To kopia innego zegarka.</string>
 </resources>

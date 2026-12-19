@@ -43,6 +43,7 @@ import sh.hnet.secondos.SecondOSApplication
 import sh.hnet.secondos.R
 import sh.hnet.secondos.backup.BackupCheck
 import sh.hnet.secondos.backup.BackupManager
+import sh.hnet.secondos.backup.WatchBackup
 import sh.hnet.secondos.link.LinkState
 import sh.hnet.secondos.ui.components.ConfirmDestructiveDialog
 import sh.hnet.secondos.ui.components.ErrorDetails
@@ -63,8 +64,11 @@ import java.util.Locale
 /** The picker's types for a backup: JSON plus what files often arrive as. */
 private val BACKUP_MIME_TYPES = arrayOf("application/json", "application/octet-stream", "text/plain")
 
-/** "secondos_backup_20261218_142005.json", as the family names its backups; the watch's settings as "secondos_watch_backup_…". */
-private fun backupFileName(watch: Boolean = false): String = "secondos_${if (watch) "watch_" else ""}backup_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.json"
+/** "20261218_142005": when a backup's file is made, in its name. */
+private fun backupStamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+/** "secondos_backup_20261218_142005.json", as the family names its backups; a watch's settings by [WatchBackup.fileName], with which watch. */
+private fun backupFileName(): String = "secondos_backup_${backupStamp()}.json"
 
 /** "14 Nov 2026, 14:20" in the app's language. */
 private fun backupDate(context: Context, millis: Long): String = DateUtils.formatDateTime(
@@ -102,6 +106,7 @@ fun rememberRestoreAction(snackbars: SnackbarHostState, messageScope: CoroutineS
     val watchAway = stringResource(R.string.error_watch_not_connected)
     val watchNothing = stringResource(R.string.msg_watch_nothing_to_restore)
     val watchLost = stringResource(R.string.error_watch_restore_lost)
+    val record by app.link.record.collectAsState()
     val watchFileHere = stringResource(R.string.error_watch_backup_in_app)
     val appFileHere = stringResource(R.string.error_app_backup_in_watch)
 
@@ -198,6 +203,11 @@ fun rememberRestoreAction(snackbars: SnackbarHostState, messageScope: CoroutineS
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(boldNamesResource(R.string.msg_restore_from, picked.fileName, backupDate(context, watchBackup.createdAt.take(40)), watchBackup.appVersion.take(32)))
+                // Another watch's backup can be restored – that is how settings move to a new watch – but not unawares (owner's D88)
+                if (WatchBackup.ofAnother(watchBackup, record?.watchId)) {
+                    val whose = (watchBackup.watchName ?: watchBackup.watchModel)?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+                    Text(if (whose != null) boldNamesResource(R.string.msg_restore_watch_other, whose) else AnnotatedString(stringResource(R.string.msg_restore_watch_other_unnamed)))
+                }
                 Text(stringResource(R.string.msg_restore_watch_summary))
             }
         }
@@ -322,7 +332,7 @@ fun WatchBackupScreen(onBack: () -> Unit, snackbars: SnackbarHostState, messageS
                             return@launch
                         }
                         try {
-                            create.launch(backupFileName(watch = true))
+                            create.launch(WatchBackup.fileName(app.link.record.value?.watchId, backupStamp()))
                         } catch (_: IllegalStateException) {
                             // The page went while the watch was asked: its picker is no longer there to open
                         }

@@ -42,6 +42,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import sh.hnet.secondos.backup.WatchBackup
 import sh.hnet.secondos.BuildConfig
 import sh.hnet.secondos.compat.Platform
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
@@ -71,6 +72,7 @@ import sh.hnet.secondos.protocol.wire.NotificationsWanted
 import sh.hnet.secondos.protocol.wire.RunAction
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.Negotiation
+import sh.hnet.secondos.protocol.wire.OptionKeys
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.OptionsState
 import sh.hnet.secondos.protocol.wire.Ping
@@ -469,9 +471,10 @@ class WatchLink(
             is OptionsState -> {
                 _options.value = message.options
                 _optionsReport.update { OptionsReport(it.number + 1, SystemClock.elapsedRealtime(), fresh = true) }
-                message.options.firstOrNull { it.key == sh.hnet.secondos.protocol.wire.OptionKeys.WATCH_NAME }?.stringValue?.let { name ->
-                    store.update { it.copy(name = name) }
-                }
+                // What the record keeps of them: the name, and which watch this is (kept only as the watch writes one)
+                val name = message.options.firstOrNull { it.key == OptionKeys.WATCH_NAME }?.stringValue
+                val id = message.options.firstOrNull { it.key == OptionKeys.ABOUT_ID }?.stringValue?.let(WatchBackup::id)
+                if (name != null || id != null) store.update { it.copy(name = name ?: it.name, watchId = id ?: it.watchId) }
             }
             else -> Unit
         }

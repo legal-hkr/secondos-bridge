@@ -213,4 +213,23 @@ class BackupTest {
         val many = watch.copy(options = (0 until 500).map { WatchBackupOption("option_$it", bool = true) })
         assertEquals(200, WatchBackup.plan(many, now()).left.size)
     }
+
+    @Test fun aBackupSaysWhichWatchItIsOf() {
+        val mine = "0123456789abcdef"
+        val file = watch.copy(watchId = mine, watchName = "Summit", watchModel = "Montblanc Summit 3")
+        assertEquals(BackupCheck.Watch(file), Backup.check(Backup.encode(file)))
+        // Told apart only when both say which they are
+        assertTrue(WatchBackup.ofAnother(file, "fedcba9876543210"))
+        assertTrue(!WatchBackup.ofAnother(file, mine))
+        assertTrue(!WatchBackup.ofAnother(file, null))
+        assertTrue(!WatchBackup.ofAnother(watch, mine))
+        // An identifier is what a watch writes: anything else is none
+        assertNull(WatchBackup.id("SERIAL123"))
+        assertNull(WatchBackup.id("../../etc"))
+        assertNull(WatchBackup.id("abc"))
+        assertTrue(!WatchBackup.ofAnother(file.copy(watchId = "Not An Id"), mine))
+        assertEquals("secondos_watch_01234567_backup_20261219_142005.json", WatchBackup.fileName(mine, "20261219_142005"))
+        assertEquals("secondos_watch_backup_20261219_142005.json", WatchBackup.fileName(null, "20261219_142005"))
+        assertEquals("secondos_watch_backup_20261219_142005.json", WatchBackup.fileName("../x", "20261219_142005"))
+    }
 }

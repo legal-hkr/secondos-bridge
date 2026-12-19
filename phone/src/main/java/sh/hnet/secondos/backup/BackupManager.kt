@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import sh.hnet.secondos.BuildConfig
 import sh.hnet.secondos.link.LinkState
 import sh.hnet.secondos.link.WatchLink
+import sh.hnet.secondos.link.WatchRecord
 import sh.hnet.secondos.notifications.AppChoices
 import sh.hnet.secondos.notifications.QuickReplyRules
 import sh.hnet.secondos.notifications.QuickReplyStore
@@ -45,12 +47,19 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     /** When the last backup was saved on this phone; null before the first. Not a setting. */
     val lastBackup: StateFlow<Long?> = _lastBackup.asStateFlow()
 
-    private val _lastWatchBackup = MutableStateFlow(stamps.getLong(LAST_WATCH_BACKUP, 0L).takeIf { it > 0 })
+    /** Counts the watches' backups made in this process: [lastWatchBackup] reads its date again. */
+    private val watchBackups = MutableStateFlow(0)
 
-    /** When this watch's settings were last backed up on this phone ([createWatch]); another watch added since has none (review). */
-    val lastWatchBackup: StateFlow<Long?> = combine(_lastWatchBackup, link.record) { stamp, watch ->
-        stamp?.takeIf { watch != null && watch.associationId == stamps.getInt(LAST_WATCH_BACKUP_OF, NO_WATCH) }
+    /**
+     * When this watch's settings were last backed up on this phone ([createWatch]): noted by which watch it is
+     * (owner's D87), so a watch added again has its date back and another watch has its own.
+     */
+    val lastWatchBackup: StateFlow<Long?> = combine(watchBackups, link.record) { _, watch ->
+        watch?.let { stamps.getLong(watchStamp(it), 0L).takeIf { stamp -> stamp > 0 } }
     }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Under which name a watch's last backup is noted: by the watch's identifier; by its association for a watch that doesn't say which it is. */
+    private fun watchStamp(watch: WatchRecord): String = LAST_WATCH_BACKUP + "_" + (watch.watchId ?: "association_${watch.associationId}")
 
     private val restoring = Mutex()
     private val _restoringWatch = MutableStateFlow(false)
@@ -69,7 +78,13 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     /** A picked file: checked ([check]), or not readable at all ([check] null, with [details]). */
     data class Picked(val fileName: String, val check: BackupCheck?, val details: String? = null)
 
-    suspend fun create(uri: Uri): Created = write(uri, LAST_BACKUP, _lastBackup) { Backup.encode(snapshot()) }
+    suspend fun create(uri: Uri): Created = write(
+        uri,
+        noted = { now ->
+            stamps.edit { putLong(LAST_BACKUP, now) }
+            _lastBackup.value = now
+        },
+    ) { Backup.encode(snapshot()) }
 
     /**
      * The watch is there to make a backup from or restore one to: connected, and its options heard in this session –
@@ -95,12 +110,21 @@ class BackupManager(private val context: Context, private val choices: AppChoice
             withContext(Dispatchers.IO) { removeDocument(uri) }
             return Created.NoWatch
         }
-        return write(uri, LAST_WATCH_BACKUP, _lastWatchBackup, before = { stamps.edit { putInt(LAST_WATCH_BACKUP_OF, watch.associationId) } }) {
+        return write(
+            uri,
+            noted = { now ->
+                stamps.edit { putLong(watchStamp(watch), now) }
+                watchBackups.update { it + 1 }
+            },
+        ) {
             Backup.encode(
                 WatchBackupFile(
                     appVersion = BuildConfig.VERSION_NAME.removePrefix("v"),
                     appVersionCode = BuildConfig.VERSION_CODE.toLong(),
                     createdAt = Instant.now().toString(),
+                    watchId = watch.watchId,
+                    watchName = watch.name,
+                    watchModel = listOfNotNull(watch.manufacturer, watch.model).joinToString(" ").takeIf { it.isNotEmpty() },
                     watchSystem = watch.systemVersion,
                     options = options,
                 ),
@@ -167,16 +191,13 @@ class BackupManager(private val context: Context, private val choices: AppChoice
         return WatchRestored.Done(plan.wanted.size - missing.size, plan.wanted.size + plan.left.size, plan.left + missing)
     }
 
-    /** Writes what [text] gives to the picked file and notes when, under [stamp] ([before] the note: what goes with it). */
-    private suspend fun write(uri: Uri, stamp: String, last: MutableStateFlow<Long?>, before: () -> Unit = {}, text: suspend () -> String): Created = withContext(Dispatchers.IO) {
+    /** Writes what [text] gives to the picked file; [noted] then takes when, to keep as the last backup's date. */
+    private suspend fun write(uri: Uri, noted: (Long) -> Unit, text: suspend () -> String): Created = withContext(Dispatchers.IO) {
         val fileName = displayName(uri) ?: uri.lastPathSegment.orEmpty()
         try {
             val content = text()
             (resolver.openOutputStream(uri, "wt") ?: throw IOException("No output")).use { it.write(content.toByteArray()) }
-            val now = System.currentTimeMillis()
-            before()
-            stamps.edit { putLong(stamp, now) }
-            last.value = now
+            noted(System.currentTimeMillis())
             Created.Saved(fileName)
         } catch (e: CancellationException) {
             // Not a failure: the caller went away (the family's, from Keyboard)
@@ -253,8 +274,6 @@ class BackupManager(private val context: Context, private val choices: AppChoice
         const val LAST_BACKUP = "last_backup"
         const val LAST_WATCH_BACKUP = "last_watch_backup"
 
-        const val LAST_WATCH_BACKUP_OF = "last_watch_backup_of"
-        const val NO_WATCH = -1
 
         /** How long the watch's first report of a session is waited for. */
         const val READY_WAIT_MS = 5_000L

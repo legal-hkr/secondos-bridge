@@ -41,6 +41,13 @@ android {
         generateLocaleConfig = true
         localeFilters += listOf("en", "pl")
     }
+    bundle {
+        // Every language in every install: the default quick replies are read in another language than the app's
+        // (QuickReplies.defaults), as the family's Calculator reads its own
+        language {
+            enableSplit = false
+        }
+    }
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false

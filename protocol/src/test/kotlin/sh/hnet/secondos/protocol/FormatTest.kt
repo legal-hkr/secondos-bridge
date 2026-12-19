@@ -42,6 +42,7 @@ import sh.hnet.secondos.protocol.wire.PhoneMessage
 import sh.hnet.secondos.protocol.wire.PhoneNotification
 import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.OptionValue
+import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.OptionsState
 import sh.hnet.secondos.protocol.wire.ServiceVersion
 import sh.hnet.secondos.protocol.wire.TimeResponse
@@ -173,6 +174,15 @@ class FormatTest {
         assertEquals("0a026162", hex(BlobRequest("ab")))
         assertEquals("0a0261621003 1801 22020102".replace(" ", ""), hex(BlobChunk("ab", 3, 1, byteArrayOf(1, 2))))
         assertEquals(Service.BLOBS.id, Codec.frame(BlobRequest("ab")).service)
+    }
+
+    @Test fun optionNumbersGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        // A number option: fields 6 (zigzag), 7 (each choice its own field) and a text's choices in 8
+        val state = OptionsState(1, listOf(OptionValue("t", numberValue = 15, numberChoices = listOf(10, 15)), OptionValue("l", stringValue = "pl", stringChoices = listOf("en", "pl"))))
+        assertEquals(state, Codec.decode(Codec.frame(state)))
+        assertEquals("0a0174" + "301e" + "3814" + "381e", hex(OptionsState(0, listOf(OptionValue("t", numberValue = 15, numberChoices = listOf(10, 15))))).substringAfter("1209"))
+        assertEquals("0a0174" + "2001", hex(SetOption("t", numberValue = -1)))
     }
 
     @Test fun notificationPicturesGolden() {

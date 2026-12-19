@@ -157,8 +157,14 @@ data class OptionValue(
     @ProtoNumber(3) val stringValue: String? = null,
     /** False: shown as "Wkrótce" (not on the watch yet). */
     @ProtoNumber(4) val available: Boolean = true,
-    /** False: the phone shows it but can't change it (the watch's own switches). */
+    /** False: the phone shows it but can't change it (what the watch only tells: its model, its addresses). */
     @ProtoNumber(5) val writable: Boolean = true,
+    /** A number: a level, a time in milliseconds, a step – what it counts is its key's ([OptionKeys]). */
+    @ProtoNumber(6) @ProtoType(ProtoIntegerType.SIGNED) val numberValue: Long? = null,
+    /** The numbers the option takes, in the watch's order: the phone offers these and no others. */
+    @ProtoNumber(7) @ProtoType(ProtoIntegerType.SIGNED) val numberChoices: List<Long> = emptyList(),
+    /** The texts the option takes (a language's tag), as [numberChoices]. */
+    @ProtoNumber(8) val stringChoices: List<String> = emptyList(),
 )
 
 /** The phone changes an option; the watch applies it and sends a new [OptionsState]. */
@@ -167,16 +173,70 @@ data class SetOption(
     @ProtoNumber(1) val key: String,
     @ProtoNumber(2) val boolValue: Boolean? = null,
     @ProtoNumber(3) val stringValue: String? = null,
+    @ProtoNumber(4) @ProtoType(ProtoIntegerType.SIGNED) val numberValue: Long? = null,
 ) : Message
 
+/**
+ * The options' keys, as the watch's apps name them: the bridge passes on whatever the watch's Settings and launcher
+ * offer, so a new option is a key here and a row on the phone (LOGIKA-5).
+ */
 object OptionKeys {
+    // The launcher's ("Ekran główny")
     const val WRIST_RAISE = "wrist_raise"
     const val TAP_TO_WAKE = "tap_to_wake"
-    const val ALWAYS_ON = "always_on"
     const val MEDIA_AUTO_SHOW = "media_auto_show"
-    const val WATCH_NAME = "watch_name"
 
-    // The watch's switches of what it takes from the phone (Settings S23), read-only on the phone.
+    // Display
+    const val ALWAYS_ON = "always_on"
+    const val BRIGHTNESS_AUTO = "display_brightness_auto"
+
+    /** A step of [OptionValue.numberChoices]: with manual brightness tenths of the full, with automatic the adjustment – the middle of the steps is none. */
+    const val BRIGHTNESS = "display_brightness"
+
+    /** Milliseconds. */
+    const val TIMEOUT = "display_timeout"
+
+    /** A step: 0 small, 1 the default, each next one larger. */
+    const val FONT_SIZE = "display_font_size"
+
+    // Vibration: 0 off, 1 low, 2 medium, 3 high (a watch that can't set the strength offers 0 and 2)
+    const val VIBRATION_NOTIFICATIONS = "vibration_notifications"
+    const val VIBRATION_TOUCH = "vibration_touch"
+
+    // Battery
+    const val BATTERY_SAVER = "battery_saver"
+
+    /** The battery's percentage at which the saver comes on by itself; 0 never. */
+    const val BATTERY_SAVER_AUTO = "battery_saver_auto"
+    const val BATTERY_SAVER_OFF_CHARGED = "battery_saver_off_charged"
+
+    const val LOCATION = "location"
+
+    // System
+    /** A BCP 47 tag, one of [OptionValue.stringChoices]. */
+    const val LANGUAGE = "language"
+
+    /** "24", "12", or empty for the language's own. */
+    const val TIME_FORMAT = "time_format"
+
+    // About: the name, and what the watch only tells
+    const val WATCH_NAME = "watch_name"
+    const val ABOUT_MODEL = "about_model"
+    const val ABOUT_SECONDOS = "about_secondos"
+    const val ABOUT_ANDROID = "about_android"
+    const val ABOUT_SECURITY_PATCH = "about_security_patch"
+    const val ABOUT_BUILD = "about_build"
+    const val ABOUT_SERIAL = "about_serial"
+    const val ABOUT_WIFI_MAC = "about_wifi_mac"
+    const val ABOUT_BT_ADDRESS = "about_bt_address"
+
+    /** How long the watch has been running, in milliseconds, when it said so: the phone counts on from when it heard. */
+    const val ABOUT_UPTIME = "about_uptime"
+
+    /** Bytes. */
+    const val ABOUT_STORAGE = "about_storage"
+
+    // The watch's switches of what it takes from the phone (Settings S23): the bridge's own.
     const val FROM_PHONE_NOTIFICATIONS = "from_phone_notifications"
     const val FROM_PHONE_MEDIA = "from_phone_media"
     const val FROM_PHONE_HEALTH = "from_phone_health"

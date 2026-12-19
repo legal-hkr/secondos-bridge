@@ -221,6 +221,9 @@ object OptionKeys {
 
     // About: the name, and what the watch only tells
     const val WATCH_NAME = "watch_name"
+
+    /** Which watch this is, the same whatever is reset or paired again: a digest the watch makes of its serial number (the number stays on the watch). */
+    const val ABOUT_ID = "about_id"
     const val ABOUT_MODEL = "about_model"
     const val ABOUT_SECONDOS = "about_secondos"
     const val ABOUT_ANDROID = "about_android"

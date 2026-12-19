@@ -540,10 +540,13 @@ object BlobLimits {
 
 /**
  * Puts [BlobChunk]s together: one piece of data at a time for each hash, in order, checked against its hash when
- * whole. Not thread-safe: its owner calls it from one place.
+ * whole. Holds what came, never what a piece says is to come, and no more than [IN_PROGRESS] unfinished ones – the
+ * one begun longest ago gives way (review: a peer that begins and never ends). Not thread-safe: its owner calls it
+ * from one place.
  */
 class BlobAssembler {
-    private val parts = HashMap<String, java.io.ByteArrayOutputStream>()
+    // In the order they began
+    private val parts = LinkedHashMap<String, java.io.ByteArrayOutputStream>()
 
     /** The whole data when [chunk] completes it; null while more is to come, and for anything that doesn't fit (dropped). */
     fun add(chunk: BlobChunk): ByteArray? {
@@ -551,7 +554,13 @@ class BlobAssembler {
             parts.remove(chunk.hash)
             return null
         }
-        val buffer = if (chunk.offset == 0) java.io.ByteArrayOutputStream(chunk.total).also { parts[chunk.hash] = it } else parts[chunk.hash] ?: return null
+        val buffer = if (chunk.offset == 0) {
+            parts.remove(chunk.hash)
+            while (parts.size >= IN_PROGRESS) parts.remove(parts.keys.first())
+            java.io.ByteArrayOutputStream(minOf(chunk.total, BlobLimits.CHUNK)).also { parts[chunk.hash] = it }
+        } else {
+            parts[chunk.hash] ?: return null
+        }
         if (buffer.size() != chunk.offset || chunk.offset + chunk.data.size > chunk.total) {
             parts.remove(chunk.hash)
             return null
@@ -566,6 +575,9 @@ class BlobAssembler {
     fun clear() = parts.clear()
 
     companion object {
+        /** Unfinished ones held at a time: a sender sends one after another, so a few are plenty. */
+        const val IN_PROGRESS = 8
+
         /** [data] as the pieces to send, in order. */
         fun split(hash: String, data: ByteArray): List<BlobChunk> =
             (data.indices step BlobLimits.CHUNK).map { offset -> BlobChunk(hash, data.size, offset, data.copyOfRange(offset, minOf(data.size, offset + BlobLimits.CHUNK))) }

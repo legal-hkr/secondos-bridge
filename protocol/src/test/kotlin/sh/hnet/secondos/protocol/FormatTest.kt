@@ -213,6 +213,16 @@ class FormatTest {
         assertArrayEquals(data, chunks.map { assembler.add(it) }.last())
     }
 
+    @Test fun onlyAFewBlobsAreHeldUnfinished() {
+        val assembler = BlobAssembler()
+        val blobs = (0..BlobAssembler.IN_PROGRESS).map { n -> ByteArray(BlobLimits.CHUNK + 1) { (it + n).toByte() } }
+        val chunks = blobs.map { BlobAssembler.split(BlobAssembler.hash(it), it) }
+        // One more begun than is held: the first gives way, the others end as they should
+        chunks.forEach { assertNull(assembler.add(it[0])) }
+        assertNull(assembler.add(chunks[0][1]))
+        chunks.drop(1).forEachIndexed { index, it -> assertArrayEquals(blobs[index + 1], assembler.add(it[1])) }
+    }
+
     @Serializable
     class OptionsStateV2(
         @ProtoNumber(1) val revision: Long,

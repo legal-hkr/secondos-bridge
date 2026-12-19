@@ -555,7 +555,10 @@ object MediaLimits {
 
 // ---- Blobs (service 7): data larger than a frame, named by its SHA-256 (LOGIKA-4 §2) ----
 
-/** The receiver doesn't have the data named [hash] (a cover) and asks for it. */
+/**
+ * The receiver doesn't have the data named [hash] (a cover) and asks for it. Data of no bytes is never asked for and
+ * never sent: its name ([BlobAssembler.EMPTY]) says all there is of it – a list with nothing in it is named so.
+ */
 @Serializable
 data class BlobRequest(@ProtoNumber(1) val hash: String) : Message
 
@@ -624,6 +627,9 @@ class BlobAssembler {
             (data.indices step BlobLimits.CHUNK).map { offset -> BlobChunk(hash, data.size, offset, data.copyOfRange(offset, minOf(data.size, offset + BlobLimits.CHUNK))) }
 
         fun hash(data: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+
+        /** The name of no data at all: whoever holds this name has the data, without asking. */
+        val EMPTY: String = hash(ByteArray(0))
     }
 }
 

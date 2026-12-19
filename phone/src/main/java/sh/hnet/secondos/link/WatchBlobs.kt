@@ -23,12 +23,13 @@ class WatchBlobs(private val ask: (String) -> Unit) {
     /** Counts what arrived: a reader that found nothing looks again. */
     val arrivals: StateFlow<Int> = _arrivals.asStateFlow()
 
+    /** What [hash] names, if it is here. Data of no bytes is, always: its name says all of it, and the watch never sends it (a list with nothing in it; review). */
     @Synchronized
-    fun get(hash: String): ByteArray? = kept[hash]
+    fun get(hash: String): ByteArray? = if (hash == BlobAssembler.EMPTY) NOTHING else kept[hash]
 
     /** Asks the watch for [hash] unless it is here or was asked for in this session already. */
     fun want(hash: String) {
-        val needed = synchronized(this) { HASH.matches(hash) && hash !in kept && asked.add(hash) }
+        val needed = synchronized(this) { HASH.matches(hash) && hash != BlobAssembler.EMPTY && hash !in kept && asked.add(hash) }
         if (needed) ask(hash)
     }
 
@@ -67,6 +68,7 @@ class WatchBlobs(private val ask: (String) -> Unit) {
 
     private companion object {
         val HASH = Regex("[0-9a-f]{64}")
+        val NOTHING = ByteArray(0)
         const val MAX_BYTES = 4L * 1024 * 1024
     }
 }

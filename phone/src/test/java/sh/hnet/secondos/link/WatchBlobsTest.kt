@@ -26,6 +26,15 @@ class WatchBlobsTest {
         assertEquals(listOf(hash), asked)
     }
 
+    @Test fun dataOfNoBytesIsHereWithoutAsking() {
+        // A list with nothing in it: the watch never sends it, and its name says all of it
+        assertArrayEquals(ByteArray(0), blobs.get(BlobAssembler.EMPTY))
+        blobs.want(BlobAssembler.EMPTY)
+        assertEquals(emptyList<String>(), asked)
+        blobs.clear()
+        assertArrayEquals(ByteArray(0), blobs.get(BlobAssembler.EMPTY))
+    }
+
     @Test fun whatWasNotAskedForIsNotKept() {
         BlobAssembler.split(hash, data).forEach(blobs::onChunk)
         assertNull(blobs.get(hash))

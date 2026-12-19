@@ -281,6 +281,16 @@ class FormatTest {
         assertEquals(listOf(9, 10, 11), listOf(KeptStylesRequest(7), kept, set).map { Codec.frame(it).type })
     }
 
+    @Test fun dataOfNoBytesIsNamedAndNeverSent() {
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", BlobAssembler.EMPTY)
+        assertEquals(emptyList<BlobChunk>(), BlobAssembler.split(BlobAssembler.EMPTY, ByteArray(0)))
+        // A list with nothing in it is such data: a watch that keeps no style, a face with no setting to change
+        assertEquals(BlobAssembler.EMPTY, BlobAssembler.hash(KeptStyleSet().encode()))
+        assertEquals(BlobAssembler.EMPTY, BlobAssembler.hash(FaceSchema().encode()))
+        assertEquals(KeptStyleSet(), KeptStyleSet.decode(ByteArray(0)))
+        assertEquals(FaceSchema(), FaceSchema.decode(ByteArray(0)))
+    }
+
     @Test fun keptStylesTravelAsABlob() {
         val styles = KeptStyleSet(listOf(KeptStyle("a", listOf(KeptValue("s", "31"), KeptValue("empty", ""))), KeptStyle("b")))
         assertEquals(styles, KeptStyleSet.decode(styles.encode()))

@@ -37,6 +37,11 @@ import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.DeviceState
 import sh.hnet.secondos.protocol.wire.DndState
+import sh.hnet.secondos.protocol.wire.FaceLimits
+import sh.hnet.secondos.protocol.wire.FacePreview
+import sh.hnet.secondos.protocol.wire.FacePreviewRequest
+import sh.hnet.secondos.protocol.wire.FaceStyle
+import sh.hnet.secondos.protocol.wire.FaceStyleRequest
 import sh.hnet.secondos.protocol.wire.Forget
 import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Frame
@@ -58,6 +63,7 @@ import sh.hnet.secondos.protocol.wire.Pong
 import sh.hnet.secondos.protocol.wire.QuickReplies
 import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.SetFace
+import sh.hnet.secondos.protocol.wire.SetFaceStyle
 import sh.hnet.secondos.protocol.wire.SetFaceVisible
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.TimeChanged
@@ -90,6 +96,9 @@ private const val FOLLOW_RETRY_MS = 30_000L
 /** How many times, and how far apart, the launcher is asked for a face's picture it named but doesn't have yet. */
 private const val BLOB_ATTEMPTS = 3
 private const val BLOB_RETRY_MS = 3000L
+
+/** How many pictures of options not applied wait to be drawn at most: what a phone shows of them at a time, and some. */
+private const val PREVIEWS_WANTED = 16
 
 /** A blob's name: a SHA-256 in hexadecimal. */
 private val HASH = Regex("[0-9a-f]{64}")
@@ -129,7 +138,23 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
 
     /** How many of the phone's choices among the faces this session took to the launcher ([FacesState.answered]). */
     private var facesAnswered = 0
-    private val facesChanged = Runnable { sendFaces(force = false) }
+
+    /** The face whose settings the phone follows (it asked for them in this session), what it last got of them, and how many of its changes were taken ([FaceStyle.answered]). */
+    private var styleFollowed: String? = null
+    private var sentStyle: FaceStyle? = null
+    private var stylesAnswered = 0
+    private val facesChangedThenStyle = Runnable {
+        sendFaces(force = false)
+        sendStyle(force = false)
+    }
+
+    /**
+     * The pictures of options not applied the phone asked for and the watch hasn't drawn yet. Each is a drawing of
+     * the face, a second or so: one is drawn at a turn of the options thread and the next goes to the back of its
+     * queue, so a change of a setting, a picture asked for or a state to send never waits for them all (review).
+     */
+    private val previewsWanted = ArrayDeque<FacePreviewRequest>()
+    private val drawPreview = Runnable { drawNextPreview() }
     private var facesObserver: ContentObserver? = null
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
@@ -377,6 +402,26 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                 facesAnswered++
                 sendFaces(force = true)
             }
+            // Editing the face on the watch (LOGIKA-5 §10): its settings, followed from the first asking; the phone's
+            // changes, each answered with the settings as they are now; how an option would look
+            is FaceStyleRequest -> if (faces) onOptions {
+                styleFollowed = message.id
+                sendStyle(force = true)
+            }
+            is SetFaceStyle -> if (faces) onOptions {
+                // The pictures asked for were of the face as it was: not drawn any more, and the phone is told so
+                dropPreviews(previewsWanted.size)
+                bridge.faces.setStyle(message.id, message.values)
+                stylesAnswered++
+                styleFollowed = message.id
+                sendStyle(force = true)
+            }
+            is FacePreviewRequest -> if (faces) onOptions {
+                previewsWanted.addLast(message)
+                // No more than a page of them waits: the oldest give way (also to a phone that asks without end)
+                dropPreviews(previewsWanted.size - PREVIEWS_WANTED)
+                if (previewsWanted.size == 1) onOptions(work = drawPreview)
+            }
             is NotificationSet -> bridge.notifications.onSet(message.keys)
             is NotificationPosted -> bridge.notifications.onPosted(message.notification, message.silent)
             is NotificationRemoved -> bridge.notifications.onRemoved(message.key)
@@ -525,6 +570,35 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         }
     }
 
+    /** Draws the picture asked for longest ago and answers with it; the next one waits for whatever else came meanwhile. */
+    private fun drawNextPreview() {
+        val next = previewsWanted.removeFirstOrNull() ?: return
+        send(FacePreview(next.id.take(FaceLimits.TEXT), next.token, bridge.faces.preview(next.id, next.values)))
+        if (previewsWanted.isNotEmpty()) onOptions(work = drawPreview)
+    }
+
+    /** Answers the [count] pictures asked for longest ago without one. */
+    private fun dropPreviews(count: Int) {
+        repeat(count) {
+            val dropped = previewsWanted.removeFirstOrNull() ?: return
+            send(FacePreview(dropped.id.take(FaceLimits.TEXT), dropped.token))
+        }
+    }
+
+    /** The settings of the face the phone follows, to the phone; [force]: also when they are as it has them (what it asked for wasn't taken). */
+    private fun sendStyle(force: Boolean) {
+        val id = styleFollowed ?: return
+        val style = (bridge.faces.style(id) ?: return).copy(answered = stylesAnswered)
+        if (!force && style == sentStyle) return
+        sentStyle = style
+        try {
+            send(style)
+        } catch (e: IllegalArgumentException) {
+            // More than a frame holds: the values of a face's settings come nowhere near it
+            Log.w(TAG, "Face settings not sent: too large")
+        }
+    }
+
     /** Asks the watch's apps for their options. */
     private fun readOptions(): List<OptionValue> {
         val owners = HashMap<String, OptionsClient>()
@@ -602,8 +676,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         val handler = bridge.optionsHandler
         val changed = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) {
-                handler.removeCallbacks(facesChanged)
-                onOptions(OPTIONS_SETTLE_MS, facesChanged)
+                // The faces, and with them the settings the phone follows: a style set in the face's own editor, a face that just said what it has
+                handler.removeCallbacks(facesChangedThenStyle)
+                onOptions(OPTIONS_SETTLE_MS, facesChangedThenStyle)
             }
         }
         synchronized(this) {

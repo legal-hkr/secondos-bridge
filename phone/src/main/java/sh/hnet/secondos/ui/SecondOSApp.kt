@@ -53,9 +53,9 @@ import sh.hnet.secondos.ui.settings.ResetScreen
 import sh.hnet.secondos.ui.settings.LicensesScreen
 import sh.hnet.secondos.ui.settings.SettingsScreen
 import sh.hnet.secondos.ui.settings.WhatsNewScreen
-import sh.hnet.secondos.ui.watch.WatchDisplayScreen
+import sh.hnet.secondos.ui.watch.WatchSettingsPageScreen
 import sh.hnet.secondos.ui.watch.WatchScreen
-import sh.hnet.secondos.ui.watch.WatchSystemScreen
+import sh.hnet.secondos.ui.watch.WatchSettingsScreen
 
 /**
  * One back stack (SPEC §3): without a watch the first run, with one the watch's page as home. Shared axis X
@@ -158,8 +158,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                             onOpenSettings = { open(Screen.Settings) },
                             onOpenNotifications = { open(Screen.Notifications) },
                             onOpenReplies = { open(Screen.Replies) },
-                            onOpenDisplay = { open(Screen.WatchDisplay) },
-                            onOpenSystem = { open(Screen.WatchSystem) },
+                            onOpenWatchSettings = { open(Screen.WatchSettings) },
                             onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
                             onAddAgain = { reset(Screen.Welcome); open(Screen.Scan) },
                         )
@@ -176,8 +175,8 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.Notifications> { NotificationsScreen(onBack = back, onOpenApps = { open(Screen.NotificationApps) }) }
                     entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
-                    entry<Screen.WatchDisplay> { WatchDisplayScreen(onBack = back) }
-                    entry<Screen.WatchSystem> { WatchSystemScreen(onBack = back) }
+                    entry<Screen.WatchSettings> { WatchSettingsScreen(onBack = back, onOpen = { open(Screen.WatchSettingsPage(it)) }) }
+                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }
                     entry<Screen.Backup> { BackupScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.Reset> { ResetScreen(onBack = back) }

@@ -3,6 +3,10 @@
 package sh.hnet.secondos.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.remember
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.Slider
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -326,6 +330,25 @@ fun SettingsSwitchRow(
         supportingContent = supporting?.let { { Text(it) } },
     ) {
         Text(title)
+    }
+}
+
+/**
+ * A slider in a group's row (as Music's pre-amp and Keyboard's): the title, the value on the right, the slider below;
+ * [onChange] when the finger lets go, the value snapping to the steps. [version]: what the value was saved with – a
+ * value kept elsewhere (a watch) may come back unchanged after a change it didn't take, and the slider returns to it.
+ */
+@Composable
+fun SettingsSliderRow(shapes: ListItemShapes, title: String, saved: Float, range: ClosedFloatingPointRange<Float>, steps: Int, valueText: (Float) -> String, onChange: (Float) -> Unit, enabled: Boolean = true, version: Any? = null) {
+    val slider = remember(saved, version) { SliderState(value = saved, steps = steps, trackRange = range) }
+    Surface(shape = shapes.shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row {
+                Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text(valueText(slider.value), style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"))
+            }
+            Slider(state = slider, onValueChange = { slider.value = it }, onValueChangeFinished = { onChange(slider.value) }, enabled = enabled)
+        }
     }
 }
 

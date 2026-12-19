@@ -111,6 +111,9 @@ sealed interface LinkState {
 /** The services the phone speaks (stage 1, and the notifications of stage 2) (LOGIKA-2 §5). */
 internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS)
 
+/** A report of the watch's options: its [number] among those this app got, and when it came (elapsed real time). */
+data class OptionsReport(val number: Int, val at: Long)
+
 /**
  * The link to the added watch (LOGIKA-2 §4–§6): connects while the system says the watch is near (or the app is on
  * screen), runs one encrypted session at a time, and keeps what the watch reports for the UI. One instance, in the
@@ -143,6 +146,11 @@ class WatchLink(
 
     /** The watch's options as it last reported them (SPEC §4.12.2: kept on the watch, never stored here). */
     val options: StateFlow<List<OptionValue>> = _options.asStateFlow()
+
+    private val _optionsReport = MutableStateFlow(OptionsReport(0, 0))
+
+    /** Which report [options] came with, and when: a row that keeps a value of its own goes back to the watch's with each. */
+    val optionsReport: StateFlow<OptionsReport> = _optionsReport.asStateFlow()
 
     private val _timeStatus = MutableStateFlow<WatchTimeStatus?>(null)
     val timeStatus: StateFlow<WatchTimeStatus?> = _timeStatus.asStateFlow()
@@ -450,6 +458,7 @@ class WatchLink(
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
             is OptionsState -> {
                 _options.value = message.options
+                _optionsReport.value = OptionsReport(_optionsReport.value.number + 1, SystemClock.elapsedRealtime())
                 message.options.firstOrNull { it.key == sh.hnet.secondos.protocol.wire.OptionKeys.WATCH_NAME }?.stringValue?.let { name ->
                     store.update { it.copy(name = name) }
                 }
@@ -460,11 +469,11 @@ class WatchLink(
     }
 
     /** Sends a changed option; the watch answers with its new state (SPEC §4.12.2). */
-    fun setOption(key: String, boolValue: Boolean? = null, stringValue: String? = null) {
+    fun setOption(key: String, boolValue: Boolean? = null, stringValue: String? = null, numberValue: Long? = null) {
         val current = session ?: return
         scope.launch {
             try {
-                current.send(SetOption(key, boolValue, stringValue))
+                current.send(SetOption(key, boolValue, stringValue, numberValue))
             } catch (e: IOException) {
                 // The link is going: the switch shows the watch's last value again with the next report
                 Log.i(TAG, "Option not sent: ${e.javaClass.simpleName}")

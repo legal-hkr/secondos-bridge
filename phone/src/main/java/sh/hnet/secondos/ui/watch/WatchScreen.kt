@@ -84,7 +84,7 @@ import sh.hnet.secondos.ui.components.settingsRowColors
  * problem cards, the watch's sections, "Forget watch" last.
  */
 @Composable
-fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onOpenReplies: () -> Unit, onOpenDisplay: () -> Unit, onOpenSystem: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
+fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onOpenReplies: () -> Unit, onOpenWatchSettings: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as SecondOSApplication
     val link = app.link
@@ -155,9 +155,8 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
                 }
             }
             SettingsGroup(stringResource(R.string.header_watch)) {
-                // The watch's own options, as its Settings groups them (owner, 17 Dec 2026)
-                row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_brightness_medium, stringResource(R.string.label_watch_display), onClick = onOpenDisplay) }
-                row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_tune, stringResource(R.string.header_system), onClick = onOpenSystem) }
+                // The watch's own settings, in the order of its Settings (owner, 19 Dec 2026)
+                row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_settings, stringResource(R.string.title_settings), onClick = onOpenWatchSettings) }
                 row { shapes -> InfoRow(shapes, R.drawable.ic_schedule, stringResource(R.string.label_time_zone_sync), timeLabel(time)) }
                 row { shapes ->
                     InfoRow(shapes, R.drawable.ic_deployed_code, stringResource(R.string.label_software), watch.systemVersion?.let { stringResource(R.string.value_secondos_version, it) } ?: "SecondOS")
@@ -286,7 +285,7 @@ private fun timeLabel(status: WatchTimeStatus?): String {
 
 /** A row that only shows a value: no ripple, nothing to open. */
 @Composable
-private fun InfoRow(shapes: androidx.compose.material3.ListItemShapes, @DrawableRes icon: Int, title: String, value: String) {
+internal fun InfoRow(shapes: androidx.compose.material3.ListItemShapes, @DrawableRes icon: Int, title: String, value: String) {
     SegmentedListItem(
         onClick = {},
         enabled = false,

@@ -202,4 +202,56 @@
     <string name="title_confirm_restore_defaults">Restore defaults?</string>
     <string name="msg_confirm_restore_defaults">All apps will send notifications again, quick replies will go back to the defaults, and the app will follow the system language. The watch and its settings will stay as they are.</string>
     <string name="msg_defaults_restored">Default settings restored</string>
+
+    <!-- The watch's settings (LOGIKA-5): the pages and rows of the watch's own Settings, in its words -->
+    <string name="watch_phone">Phone</string>
+    <string name="watch_phone_notifications">Phone notifications</string>
+    <string name="watch_phone_media">Music controls</string>
+    <string name="watch_phone_time">Time and time zone</string>
+    <string name="watch_phone_health">Health data</string>
+    <string name="watch_brightness">Brightness</string>
+    <string name="watch_brightness_auto">Automatic</string>
+    <string name="watch_brightness_level">Level</string>
+    <string name="watch_timeout">Screen timeout</string>
+    <string name="watch_font_size">Font size</string>
+    <string name="watch_font_small">Small</string>
+    <string name="watch_font_default">Default</string>
+    <string name="watch_font_medium">Medium</string>
+    <string name="watch_font_large">Large</string>
+    <string name="watch_font_larger">Larger</string>
+    <string name="watch_font_largest">Largest</string>
+    <string name="watch_vibration">Vibration and notifications</string>
+    <string name="watch_vibration_notifications">Notification vibration</string>
+    <string name="watch_vibration_touch">Touch vibration</string>
+    <string name="watch_vibration_off">Off</string>
+    <string name="watch_vibration_low">Low</string>
+    <string name="watch_vibration_medium">Medium</string>
+    <string name="watch_vibration_high">High</string>
+    <string name="watch_battery">Battery</string>
+    <string name="watch_battery_saver">Battery saver</string>
+    <string name="watch_battery_saver_auto">Turn on automatically</string>
+    <string name="watch_battery_saver_off_charged">Turn off when charged</string>
+    <string name="watch_location">Location</string>
+    <string name="watch_home">Launcher</string>
+    <string name="watch_language">Language</string>
+    <string name="watch_time_format">Time format</string>
+    <string name="watch_time_format_auto">Automatic</string>
+    <string name="watch_time_format_24">24-hour</string>
+    <string name="watch_time_format_12">12-hour</string>
+    <string name="watch_about">About</string>
+    <string name="watch_about_model">Model</string>
+    <string name="watch_about_secondos" translatable="false">SecondOS</string>
+    <string name="watch_about_android" translatable="false">Android</string>
+    <string name="watch_about_android_value">%1$s, patch: %2$s</string>
+    <string name="watch_about_build">Build number</string>
+    <string name="watch_about_serial">Serial number</string>
+    <string name="watch_about_wifi_mac">Wi-Fi MAC address</string>
+    <string name="watch_about_bt_address">Bluetooth address</string>
+    <string name="watch_about_uptime">Uptime</string>
+    <string name="watch_about_storage">Storage</string>
+    <string name="value_never">Never</string>
+    <string name="value_at_percent">At %d%%</string>
+    <string name="value_seconds">%d s</string>
+    <string name="value_minutes">%d min</string>
+    <string name="value_gigabytes" translatable="false">%s GB</string>
 </resources>

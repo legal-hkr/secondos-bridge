@@ -3,6 +3,10 @@ package sh.hnet.secondos.ui
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
 
+/** The pages of the watch's settings, in the order of the watch's own Settings (LOGIKA-5). */
+@Serializable
+enum class WatchPage { PHONE, DISPLAY, VIBRATION, BATTERY, HOME, SYSTEM, ABOUT }
+
 /** The pages of the one back stack (SPEC §3). */
 @Serializable
 sealed interface Screen : NavKey {
@@ -15,8 +19,8 @@ sealed interface Screen : NavKey {
     @Serializable data object Notifications : Screen
     @Serializable data object NotificationApps : Screen
     @Serializable data object Replies : Screen
-    @Serializable data object WatchDisplay : Screen
-    @Serializable data object WatchSystem : Screen
+    @Serializable data object WatchSettings : Screen
+    @Serializable data class WatchSettingsPage(val page: WatchPage) : Screen
     @Serializable data object Language : Screen
     @Serializable data object Backup : Screen
     @Serializable data object Reset : Screen

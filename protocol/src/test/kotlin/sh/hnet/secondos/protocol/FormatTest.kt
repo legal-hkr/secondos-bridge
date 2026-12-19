@@ -24,6 +24,11 @@ import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.DndState
 import sh.hnet.secondos.protocol.wire.FacePhase
+import sh.hnet.secondos.protocol.wire.FacePreview
+import sh.hnet.secondos.protocol.wire.FacePreviewRequest
+import sh.hnet.secondos.protocol.wire.FaceSchema
+import sh.hnet.secondos.protocol.wire.FaceStyle
+import sh.hnet.secondos.protocol.wire.FaceStyleRequest
 import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconData
@@ -49,8 +54,13 @@ import sh.hnet.secondos.protocol.wire.RunAction
 import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.ServiceVersion
 import sh.hnet.secondos.protocol.wire.SetFace
+import sh.hnet.secondos.protocol.wire.SetFaceStyle
 import sh.hnet.secondos.protocol.wire.SetFaceVisible
 import sh.hnet.secondos.protocol.wire.SetOption
+import sh.hnet.secondos.protocol.wire.StyleKind
+import sh.hnet.secondos.protocol.wire.StyleOption
+import sh.hnet.secondos.protocol.wire.StyleSetting
+import sh.hnet.secondos.protocol.wire.StyleValue
 import sh.hnet.secondos.protocol.wire.TimeResponse
 import sh.hnet.secondos.protocol.wire.Unsupported
 import sh.hnet.secondos.protocol.wire.WatchFace
@@ -230,6 +240,40 @@ class FormatTest {
         assertEquals("0a0161", hex(SetFace("a")))
         assertEquals("0a0161" + "1001", hex(SetFaceVisible("a", true)))
         assertEquals(SetFaceVisible("a", false), Codec.decode(Codec.frame(SetFaceVisible("a", false))))
+    }
+
+    @Test fun faceStylesGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("0a0161", hex(FaceStyleRequest("a")))
+        // An option's id, a switch, a whole number (zigzag: −3 is 5), a fraction (1.5 as its eight bytes)
+        val values = listOf(StyleValue("s", option = "31"), StyleValue("b", bool = true), StyleValue("n", long = -3), StyleValue("d", double = 1.5))
+        val style = FaceStyle("a", schemaHash = "ab", values = values, answered = 2)
+        assertEquals("0a0161" + "12026162" + "1a07" + "0a0173" + "12023331" + "1a05" + "0a0162" + "1801" + "1a05" + "0a016e" + "2005" + "1a0c" + "0a0164" + "29" + "000000000000f83f" + "2002", hex(style))
+        assertEquals(style, Codec.decode(Codec.frame(style)))
+        val set = SetFaceStyle("a", listOf(StyleValue("s", option = "31")))
+        assertEquals(set, Codec.decode(Codec.frame(set)))
+        val preview = FacePreviewRequest("a", listOf(StyleValue("s", option = "32")), token = 7)
+        assertEquals(preview, Codec.decode(Codec.frame(preview)))
+        assertEquals("0a0161" + "1007" + "1a026162", hex(FacePreview("a", token = 7, pictureHash = "ab")))
+        // The messages' numbers in the service: never others
+        assertEquals(listOf(4, 5, 6, 7, 8), listOf(FaceStyleRequest("a"), style, set, preview, FacePreview("a")).map { Codec.frame(it).type })
+    }
+
+    @Test fun aFacesSettingsTravelAsABlob() {
+        val schema = FaceSchema(
+            listOf(
+                StyleSetting("color", "Kolor", kind = StyleKind.LIST.code, options = listOf(StyleOption("31", "Czarny", iconHash = "ab"), StyleOption("32", "Granat"))),
+                StyleSetting("seconds", "Sekundnik", "Zużywa więcej baterii.", kind = StyleKind.BOOLEAN.code),
+                StyleSetting("level", kind = StyleKind.LONG_RANGE.code, longMin = -2, longMax = 10, parentSetting = "color", parentOption = "32"),
+                StyleSetting("share", kind = StyleKind.DOUBLE_RANGE.code, doubleMin = 0.0, doubleMax = 1.0),
+            ),
+        )
+        assertEquals(schema, FaceSchema.decode(schema.encode()))
+        assertEquals(StyleKind.UNKNOWN, StyleSetting("x", kind = 9).styleKind)
+        // The first setting, field by field
+        val first = FaceSchema(listOf(StyleSetting("c", "K", kind = 1, options = listOf(StyleOption("31", "A"))))).encode().toHex()
+        assertEquals("0a11" + "0a0163" + "12014b" + "2801" + "3207" + "0a023331" + "120141", first)
+        assertNull(FaceSchema.decode(byteArrayOf(0x0a, 0x7f)))
     }
 
     @Test fun aBlobComesTogetherOnlyWholeAndInOrder() {

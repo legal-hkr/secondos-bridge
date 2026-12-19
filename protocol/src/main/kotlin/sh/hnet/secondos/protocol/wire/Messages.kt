@@ -36,7 +36,8 @@ enum class Service(val id: Int, val version: Int) {
     NOTIFICATIONS(5, 1),
     MEDIA(6, 1),
     BLOBS(7, 1),
-    FACES(8, 1),
+    /** 2: editing the face on the watch ([FaceStyleRequest] and what follows it). */
+    FACES(8, 2),
 }
 
 // ---- Core (service 0) ----
@@ -682,12 +683,111 @@ data class SetFace(@ProtoNumber(1) val id: String) : Message
 @Serializable
 data class SetFaceVisible(@ProtoNumber(1) val id: String, @ProtoNumber(2) val visible: Boolean = false) : Message
 
-// Faces 4–8 are kept for editing a face (its settings asked for, sent, set, and a picture of the face in settings not applied).
+// ---- Faces: editing the face on the watch (LOGIKA-5 §10) ----
+
+/**
+ * The phone asks for a face's settings, and follows them for the rest of the session: the watch answers with a
+ * [FaceStyle] and sends another whenever they change (set from the phone, or in the face's own editor on the watch).
+ */
+@Serializable
+data class FaceStyleRequest(@ProtoNumber(1) val id: String) : Message
+
+/**
+ * A face's settings and their values. Only the face on the watch says what it has ([schemaHash], a [FaceSchema] to
+ * ask for by its hash); for any other face, and for one with nothing to edit, there is none.
+ */
+@Serializable
+data class FaceStyle(
+    @ProtoNumber(1) val id: String,
+    @ProtoNumber(2) val schemaHash: String? = null,
+    @ProtoNumber(3) val values: List<StyleValue> = emptyList(),
+    /** How many [SetFaceStyle] of this session the watch has taken: the phone counts what it sent, as with [FacesState.answered]. */
+    @ProtoNumber(4) val answered: Int = 0,
+) : Message
+
+/** The phone changes settings of the face on the watch: applied at once, kept as the face's style; answered with a [FaceStyle]. */
+@Serializable
+data class SetFaceStyle(@ProtoNumber(1) val id: String, @ProtoNumber(2) val values: List<StyleValue> = emptyList()) : Message
+
+/**
+ * The phone asks for a picture of the face on the watch with [values] in place of its own, nothing applied: how an
+ * option would look. [token] comes back in the [FacePreview], which names the picture to ask for.
+ */
+@Serializable
+data class FacePreviewRequest(@ProtoNumber(1) val id: String, @ProtoNumber(2) val values: List<StyleValue> = emptyList(), @ProtoNumber(3) val token: Int = 0) : Message
+
+/** The picture asked for with [token]; without a [pictureHash] the watch couldn't draw it. */
+@Serializable
+data class FacePreview(@ProtoNumber(1) val id: String, @ProtoNumber(2) val token: Int = 0, @ProtoNumber(3) val pictureHash: String? = null) : Message
+
+/**
+ * One setting's value: of [option] (the chosen option's id, as the watch writes it), [bool], [long] and [double]
+ * the one its kind has.
+ */
+@Serializable
+data class StyleValue(
+    @ProtoNumber(1) val setting: String,
+    @ProtoNumber(2) val option: String? = null,
+    @ProtoNumber(3) val bool: Boolean? = null,
+    @ProtoNumber(4) @ProtoType(ProtoIntegerType.SIGNED) val long: Long? = null,
+    @ProtoNumber(5) val double: Double? = null,
+)
+
+/** A face's settings, sent as a blob named by its hash ([FaceStyle.schemaHash]): asked for once, not with every value. */
+@Serializable
+data class FaceSchema(@ProtoNumber(1) val settings: List<StyleSetting> = emptyList()) {
+    fun encode(): ByteArray = Codec.protoBuf.encodeToByteArray(serializer(), this)
+
+    companion object {
+        /** The settings in [bytes], or null for anything that isn't one. */
+        fun decode(bytes: ByteArray): FaceSchema? = try {
+            Codec.protoBuf.decodeFromByteArray(serializer(), bytes)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: IndexOutOfBoundsException) {
+            null
+        }
+    }
+}
+
+/**
+ * One setting of a face: its [name] and [description] are the face's own words, in the watch's language. [kind]: one
+ * of [StyleKind]'s codes; [options] for one of a list, the range for a number. A setting with a parent belongs to an
+ * option of another setting and counts only while that option is the chosen one.
+ */
+@Serializable
+data class StyleSetting(
+    @ProtoNumber(1) val id: String,
+    @ProtoNumber(2) val name: String = "",
+    @ProtoNumber(3) val description: String = "",
+    @ProtoNumber(4) val iconHash: String? = null,
+    @ProtoNumber(5) val kind: Int = 0,
+    @ProtoNumber(6) val options: List<StyleOption> = emptyList(),
+    @ProtoNumber(7) @ProtoType(ProtoIntegerType.SIGNED) val longMin: Long = 0,
+    @ProtoNumber(8) @ProtoType(ProtoIntegerType.SIGNED) val longMax: Long = 0,
+    @ProtoNumber(9) val doubleMin: Double = 0.0,
+    @ProtoNumber(10) val doubleMax: Double = 0.0,
+    @ProtoNumber(11) val parentSetting: String? = null,
+    @ProtoNumber(12) val parentOption: String? = null,
+) {
+    val styleKind: StyleKind get() = StyleKind.entries.firstOrNull { it.code == kind } ?: StyleKind.UNKNOWN
+}
+
+@Serializable
+data class StyleOption(@ProtoNumber(1) val id: String, @ProtoNumber(2) val name: String = "", @ProtoNumber(3) val iconHash: String? = null)
+
+enum class StyleKind(val code: Int) { UNKNOWN(0), LIST(1), BOOLEAN(2), LONG_RANGE(3), DOUBLE_RANGE(4) }
 
 object FaceLimits {
     /** Faces in a state: far more than a watch holds, and the state stays well inside a frame. */
     const val FACES = 64
     const val TEXT = 200
+
+    /** A face's settings, and the options of one: more than any face has, and the values of all stay inside a frame. */
+    const val SETTINGS = 32
+    const val OPTIONS = 64
 }
 
 /**
@@ -742,6 +842,11 @@ object Codec {
         entry<FacesState>(Service.FACES, 1),
         entry<SetFace>(Service.FACES, 2),
         entry<SetFaceVisible>(Service.FACES, 3),
+        entry<FaceStyleRequest>(Service.FACES, 4),
+        entry<FaceStyle>(Service.FACES, 5),
+        entry<SetFaceStyle>(Service.FACES, 6),
+        entry<FacePreviewRequest>(Service.FACES, 7),
+        entry<FacePreview>(Service.FACES, 8),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

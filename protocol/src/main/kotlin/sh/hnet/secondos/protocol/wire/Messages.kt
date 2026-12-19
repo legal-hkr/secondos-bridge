@@ -36,6 +36,7 @@ enum class Service(val id: Int, val version: Int) {
     NOTIFICATIONS(5, 1),
     MEDIA(6, 1),
     BLOBS(7, 1),
+    FACES(8, 1),
 }
 
 // ---- Core (service 0) ----
@@ -622,6 +623,73 @@ class BlobAssembler {
     }
 }
 
+// ---- Faces (service 8): the watch's faces, kept on the watch (LOGIKA-5 §8) ----
+
+/**
+ * The watch's faces, whole, whenever anything about them changes: every face installed, which of them is on the
+ * watch and how it fares. A face's picture is asked for by its hash ([BlobRequest]).
+ */
+@Serializable
+data class FacesState(
+    @ProtoNumber(1) val faces: List<WatchFace> = emptyList(),
+    /** The [WatchFace.id] of the face on the watch. */
+    @ProtoNumber(2) val current: String = "",
+    /** One of [FacePhase]'s codes, of the current face. */
+    @ProtoNumber(3) val phase: Int = 0,
+    /**
+     * How many of the phone's choices among the faces ([SetFace], [SetFaceVisible]) the watch has taken in this
+     * session: the phone counts what it sent, and a choice is answered by the first state that counts it – a state
+     * the watch sent for a reason of its own in between isn't taken for the answer (review).
+     */
+    @ProtoNumber(4) val answered: Int = 0,
+) : Message {
+    val facePhase: FacePhase get() = FacePhase.entries.firstOrNull { it.code == phase } ?: FacePhase.UNKNOWN
+}
+
+@Serializable
+data class WatchFace(
+    /** The watch's own name for the face, to give back in [SetFace]; nothing the phone reads. */
+    @ProtoNumber(1) val id: String,
+    /** The face's name, in the watch's language. */
+    @ProtoNumber(2) val name: String = "",
+    @ProtoNumber(3) val pictureHash: String? = null,
+    /** Shown in the watch's own picker (the current face always is, whatever this says). */
+    @ProtoNumber(4) val visible: Boolean = true,
+    /** The face has settings of its own to edit. */
+    @ProtoNumber(5) val editable: Boolean = false,
+    /** The face didn't start when it was last chosen; it can be chosen again. */
+    @ProtoNumber(6) val failed: Boolean = false,
+    /** The system's own face: always there, the one the watch draws when another doesn't start. */
+    @ProtoNumber(7) val system: Boolean = false,
+)
+
+enum class FacePhase(val code: Int) {
+    UNKNOWN(0),
+    RUNNING(1),
+
+    /** The watch is starting the face. */
+    STARTING(2),
+
+    /** The face doesn't start: the watch shows its own face in its place. */
+    FAILED(3),
+}
+
+/** The phone makes a face the current one; the watch answers with the [FacesState] as it is, and with another as the face starts. */
+@Serializable
+data class SetFace(@ProtoNumber(1) val id: String) : Message
+
+/** The phone shows a face in the watch's picker or hides it; answered with a [FacesState]. */
+@Serializable
+data class SetFaceVisible(@ProtoNumber(1) val id: String, @ProtoNumber(2) val visible: Boolean = false) : Message
+
+// Faces 4–8 are kept for editing a face (its settings asked for, sent, set, and a picture of the face in settings not applied).
+
+object FaceLimits {
+    /** Faces in a state: far more than a watch holds, and the state stays well inside a frame. */
+    const val FACES = 64
+    const val TEXT = 200
+}
+
 /**
  * One protocol frame inside the encrypted channel: which service and message type, an id, the id it answers, and
  * the message's own encoding. Several frames travel in one Noise message, each prefixed by its length (varint).
@@ -671,6 +739,9 @@ object Codec {
         entry<MediaCommand>(Service.MEDIA, 3),
         entry<BlobRequest>(Service.BLOBS, 1),
         entry<BlobChunk>(Service.BLOBS, 2),
+        entry<FacesState>(Service.FACES, 1),
+        entry<SetFace>(Service.FACES, 2),
+        entry<SetFaceVisible>(Service.FACES, 3),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

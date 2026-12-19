@@ -15,40 +15,45 @@ import sh.hnet.secondos.protocol.pairing.QrPayload
 import sh.hnet.secondos.protocol.pairing.StartInfo
 import sh.hnet.secondos.protocol.wire.ActionOutcome
 import sh.hnet.secondos.protocol.wire.ActionResult
-import sh.hnet.secondos.protocol.wire.Codec
-import sh.hnet.secondos.protocol.wire.MediaWanted
-import sh.hnet.secondos.protocol.wire.MediaState
-import sh.hnet.secondos.protocol.wire.MediaPlayback
-import sh.hnet.secondos.protocol.wire.MediaCommand
-import sh.hnet.secondos.protocol.wire.MediaAction
-import sh.hnet.secondos.protocol.wire.BlobRequest
-import sh.hnet.secondos.protocol.wire.BlobLimits
-import sh.hnet.secondos.protocol.wire.BlobChunk
 import sh.hnet.secondos.protocol.wire.BlobAssembler
-import sh.hnet.secondos.protocol.wire.PhoneAction
-import sh.hnet.secondos.protocol.wire.QuickReplies
-import sh.hnet.secondos.protocol.wire.RunAction
+import sh.hnet.secondos.protocol.wire.BlobChunk
+import sh.hnet.secondos.protocol.wire.BlobLimits
+import sh.hnet.secondos.protocol.wire.BlobRequest
+import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
-import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.DndState
+import sh.hnet.secondos.protocol.wire.FacePhase
+import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.IconRequest
+import sh.hnet.secondos.protocol.wire.MediaAction
+import sh.hnet.secondos.protocol.wire.MediaCommand
+import sh.hnet.secondos.protocol.wire.MediaPlayback
+import sh.hnet.secondos.protocol.wire.MediaState
+import sh.hnet.secondos.protocol.wire.MediaWanted
 import sh.hnet.secondos.protocol.wire.NotificationPosted
 import sh.hnet.secondos.protocol.wire.NotificationRemoved
 import sh.hnet.secondos.protocol.wire.NotificationSet
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
-import sh.hnet.secondos.protocol.wire.PhoneMessage
-import sh.hnet.secondos.protocol.wire.PhoneNotification
-import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.OptionChoice
 import sh.hnet.secondos.protocol.wire.OptionChoices
 import sh.hnet.secondos.protocol.wire.OptionValue
-import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.OptionsState
+import sh.hnet.secondos.protocol.wire.PhoneAction
+import sh.hnet.secondos.protocol.wire.PhoneMessage
+import sh.hnet.secondos.protocol.wire.PhoneNotification
+import sh.hnet.secondos.protocol.wire.QuickReplies
+import sh.hnet.secondos.protocol.wire.RunAction
+import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.ServiceVersion
+import sh.hnet.secondos.protocol.wire.SetFace
+import sh.hnet.secondos.protocol.wire.SetFaceVisible
+import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.TimeResponse
 import sh.hnet.secondos.protocol.wire.Unsupported
+import sh.hnet.secondos.protocol.wire.WatchFace
 import java.security.SecureRandom
 
 /** Formats that must never change: the QR code, the advertising, the start characteristic, the messages' bytes. */
@@ -207,6 +212,24 @@ class FormatTest {
         assertEquals(true, hex(NotificationPosted(plain.copy(pictureHash = "ab", avatarHash = "cd"))).endsWith("c20102" + "6162" + "ca0102" + "6364"))
         val withMessage = plain.copy(messages = listOf(PhoneMessage("s", "", 5, "ab")))
         assertEquals(withMessage, (Codec.decode(Codec.frame(NotificationPosted(withMessage))) as NotificationPosted).notification)
+    }
+
+    @Test fun facesGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        val state = FacesState(listOf(WatchFace("a", "N", pictureHash = "ab", visible = false, editable = true, failed = true)), current = "a", phase = FacePhase.RUNNING.code)
+        assertEquals("0a10" + "0a0161" + "12014e" + "1a026162" + "2000" + "2801" + "3001" + "120161" + "1801", hex(state))
+        assertEquals(state, Codec.decode(Codec.frame(state)))
+        assertEquals(Service.FACES.id, Codec.frame(state).service)
+        // The messages' numbers in the service: never others
+        assertEquals(listOf(1, 2, 3), listOf(state, SetFace("a"), SetFaceVisible("a", true)).map { Codec.frame(it).type })
+        // A face as it mostly is – shown, nothing to edit, no picture yet – is its id and name alone
+        assertEquals("0a06" + "0a0161" + "12014e", hex(FacesState(listOf(WatchFace("a", "N")))))
+        assertEquals("0a05" + "0a0161" + "3801", hex(FacesState(listOf(WatchFace("a", system = true)))))
+        assertEquals("2003", hex(FacesState(answered = 3)))
+        assertEquals(FacePhase.UNKNOWN, FacesState(phase = 9).facePhase)
+        assertEquals("0a0161", hex(SetFace("a")))
+        assertEquals("0a0161" + "1001", hex(SetFaceVisible("a", true)))
+        assertEquals(SetFaceVisible("a", false), Codec.decode(Codec.frame(SetFaceVisible("a", false))))
     }
 
     @Test fun aBlobComesTogetherOnlyWholeAndInOrder() {

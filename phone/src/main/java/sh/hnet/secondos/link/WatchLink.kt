@@ -21,6 +21,7 @@ import java.io.IOException
 import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -67,6 +69,7 @@ import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.MediaCommand
 import sh.hnet.secondos.protocol.wire.MediaWanted
 import sh.hnet.secondos.protocol.wire.DndState
+import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
@@ -80,6 +83,8 @@ import sh.hnet.secondos.protocol.wire.Ping
 import sh.hnet.secondos.protocol.wire.Pong
 import sh.hnet.secondos.protocol.wire.RefusalReason
 import sh.hnet.secondos.protocol.wire.Service
+import sh.hnet.secondos.protocol.wire.SetFace
+import sh.hnet.secondos.protocol.wire.SetFaceVisible
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.TimeChanged
 import sh.hnet.secondos.protocol.wire.TimeRequest
@@ -113,7 +118,7 @@ sealed interface LinkState {
 }
 
 /** The services the phone speaks (stage 1, and the notifications of stage 2) (LOGIKA-2 §5). */
-internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS)
+internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS, Service.FACES)
 
 /**
  * A report of the watch's options: its [number] among those this app got, when it came (elapsed real time), and
@@ -157,7 +162,26 @@ class WatchLink(
 
     private val _optionsReport = MutableStateFlow(OptionsReport(0, 0))
 
-    /** What the watch sends when asked: its options' lists of choices and their pictures. */
+    private val _faces = MutableStateFlow<WatchFaces?>(null)
+
+    private val _facesSpoken = MutableStateFlow<Boolean?>(null)
+
+    /**
+     * Whether the watch speaks of its faces (an older SecondOS doesn't), as its last session agreed; null until a
+     * session of this run of the app – or after the watch is forgotten – has said.
+     */
+    val facesSpoken: StateFlow<Boolean?> = _facesSpoken.asStateFlow()
+
+    /** A choice among the faces and the session it was made in: it isn't for another one. */
+    private class FaceRequest(val session: Session, val message: Message)
+
+    /** The choices among the faces, leaving in the order they were made: one after another, they must not pass each other (review). */
+    private val facesOut = Channel<FaceRequest>(Channel.UNLIMITED)
+
+    /** The watch's faces as it last reported them; null until it has, in this run of the app. Their pictures come through [blobs]. */
+    val faces: StateFlow<WatchFaces?> = _faces.asStateFlow()
+
+    /** What the watch sends when asked: its options' lists of choices and their pictures, its faces' pictures. */
     val blobs = WatchBlobs { hash ->
         val current = session ?: return@WatchBlobs
         scope.launch {
@@ -171,8 +195,14 @@ class WatchLink(
         }
     }
 
-    /** A session began or ended: what [options] holds is no longer, or not yet, what the watch says now. */
-    private fun optionsStale() = _optionsReport.update { it.copy(fresh = false) }
+    /** The faces' pictures, decoded for drawing. */
+    val pictures = WatchPictures(blobs)
+
+    /** A session began or ended: what [options] and [faces] hold is no longer, or not yet, what the watch says now. */
+    private fun optionsStale() {
+        _optionsReport.update { it.copy(fresh = false) }
+        _faces.update { it?.copy(fresh = false) }
+    }
 
     /** Which report [options] came with, and when: a row that keeps a value of its own goes back to the watch's with each. */
     val optionsReport: StateFlow<OptionsReport> = _optionsReport.asStateFlow()
@@ -211,6 +241,21 @@ class WatchLink(
             override fun onReceive(c: Context, intent: Intent) = wake()
         }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch { store.watch.collect { wake() } }
+        scope.launch {
+            for (request in facesOut) {
+                // Made in a session that is gone: the next one starts with what the watch says, not with an old choice
+                if (session !== request.session) continue
+                try {
+                    request.session.send(request.message)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The link is going, or the session closed meanwhile: the faces show the watch's last word again
+                    // with its next. Whatever it is must not end the sending for good (review)
+                    Log.i(TAG, "Faces: not sent: ${e.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     fun onPresence(isNear: Boolean) {
@@ -410,7 +455,7 @@ class WatchLink(
                     _state.value = LinkState.Mismatch(watchIsNewer = agreement.peerIsNewer, watchVersion = remote.device?.systemVersion)
                     return Outcome.MISMATCH
                 }
-                is Agreement.Agreed -> Unit
+                is Agreement.Agreed -> _facesSpoken.value = agreement.has(Service.FACES)
             }
             onAuthenticated()
             onConnected(remote)
@@ -485,6 +530,7 @@ class WatchLink(
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
+            is FacesState -> _faces.value = WatchFaces(message.checked(), fresh = true)
             is OptionsState -> {
                 _options.value = message.options
                 _optionsReport.update { OptionsReport(it.number + 1, SystemClock.elapsedRealtime(), fresh = true) }
@@ -526,6 +572,23 @@ class WatchLink(
                 // The session closed meanwhile
             }
         }
+    }
+
+    /**
+     * Makes a face the current one on the watch; the watch answers with its faces, and again as the face starts
+     * (LOGIKA-5 §8). The choice's number among this session's ([FacesState.answered] says when it is answered), or
+     * null without a session.
+     */
+    fun setFace(id: String): Int? = sendFaces(SetFace(id))
+
+    /** Shows a face in the watch's own picker or hides it; the watch answers with its faces. The choice's number, as [setFace]'s. */
+    fun setFaceVisible(id: String, visible: Boolean): Int? = sendFaces(SetFaceVisible(id, visible))
+
+    private fun sendFaces(message: Message): Int? {
+        val current = session ?: return null
+        val number = current.facesAsked.incrementAndGet()
+        facesOut.trySend(FaceRequest(current, message))
+        return number
     }
 
     /**
@@ -571,7 +634,10 @@ class WatchLink(
         refusedHint = false
         _watchDevice.value = null
         _options.value = emptyList()
+        _faces.value = null
+        _facesSpoken.value = null
         blobs.clear()
+        pictures.clear()
         _timeStatus.value = null
         _state.value = LinkState.NoWatch
     }
@@ -649,6 +715,9 @@ class WatchLink(
     /** One encrypted session's sending side and the phone's events it forwards while it lasts. */
     private inner class Session(private val secure: SecureChannel) {
         private val ids = AtomicLong()
+
+        /** How many choices among the faces were made in this session: the watch counts those it took the same way. */
+        val facesAsked = AtomicInteger()
         private var receivers = emptyList<BroadcastReceiver>()
         private var lastBattery: Pair<Int?, Boolean>? = null
 

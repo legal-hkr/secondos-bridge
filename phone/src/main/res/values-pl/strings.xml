@@ -271,4 +271,20 @@
     <string name="watch_button_top">Górny przycisk</string>
     <string name="watch_button_bottom">Dolny przycisk</string>
     <string name="value_none">Brak</string>
+    <string name="title_faces">Tarcze</string>
+    <string name="content_description_faces">Tarcze, %s</string>
+    <string name="header_faces_visible">Widoczne</string>
+    <string name="header_faces_hidden">Ukryte</string>
+    <string name="label_current_face">Bieżąca</string>
+    <string name="label_face_not_working">Nie działa</string>
+    <string name="label_face_hidden">Ukryta</string>
+    <string name="label_face_setting">Ustawianie…</string>
+    <string name="label_system_face">Tarcza systemowa</string>
+    <string name="button_set_face">Ustaw</string>
+    <string name="label_face_visible">Widoczna</string>
+    <string name="desc_face_visible">W wyborze tarcz na zegarku</string>
+    <string name="desc_face_always_visible">Bieżąca tarcza jest zawsze widoczna</string>
+    <string name="msg_face_hidden">Ukryto tarczę (%s).</string>
+    <string name="msg_face_removed">Tarczy nie ma już na zegarku (%s).</string>
+    <string name="desc_no_faces">Tarcze pojawią się, gdy zegarek się połączy.</string>
 </resources>

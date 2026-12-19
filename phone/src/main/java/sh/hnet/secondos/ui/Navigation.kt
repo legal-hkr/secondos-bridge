@@ -19,6 +19,9 @@ sealed interface Screen : NavKey {
     @Serializable data object Notifications : Screen
     @Serializable data object NotificationApps : Screen
     @Serializable data object Replies : Screen
+
+    /** The watch's faces (faces SPEC §5). */
+    @Serializable data object Faces : Screen
     @Serializable data object WatchSettings : Screen
     @Serializable data class WatchSettingsPage(val page: WatchPage) : Screen
 

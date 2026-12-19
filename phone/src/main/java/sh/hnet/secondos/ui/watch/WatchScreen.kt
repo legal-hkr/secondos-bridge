@@ -10,6 +10,7 @@ import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +67,8 @@ import sh.hnet.secondos.SecondOSApplication
 import sh.hnet.secondos.link.LinkState
 import sh.hnet.secondos.link.WatchRecord
 import sh.hnet.secondos.protocol.wire.DeviceState
+import sh.hnet.secondos.protocol.wire.FacePhase
+import sh.hnet.secondos.protocol.wire.WatchFace
 import sh.hnet.secondos.protocol.wire.WatchTimeStatus
 import sh.hnet.secondos.ui.components.ConfirmDestructiveDialog
 import sh.hnet.secondos.ui.components.DestructiveButton
@@ -78,13 +81,24 @@ import sh.hnet.secondos.ui.components.SettingsNavigationRow
 import sh.hnet.secondos.ui.components.TooltipIconButton
 import sh.hnet.secondos.ui.components.rememberNotificationAccess
 import sh.hnet.secondos.ui.components.settingsRowColors
+import sh.hnet.secondos.ui.faces.FaceBadge
+import sh.hnet.secondos.ui.faces.FacePicture
+import sh.hnet.secondos.ui.faces.rememberFaceImage
 
 /**
  * The watch's page, home (SPEC §4.7): the watch's name in the large bar, the hero with the connection state, the
  * problem cards, the watch's sections, "Forget watch" last.
  */
 @Composable
-fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onOpenReplies: () -> Unit, onOpenWatchSettings: () -> Unit, onForgotten: (message: String) -> Unit, onAddAgain: () -> Unit) {
+fun WatchScreen(
+    onOpenSettings: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenReplies: () -> Unit,
+    onOpenFaces: () -> Unit,
+    onOpenWatchSettings: () -> Unit,
+    onForgotten: (message: String) -> Unit,
+    onAddAgain: () -> Unit,
+) {
     val context = LocalContext.current
     val app = context.applicationContext as SecondOSApplication
     val link = app.link
@@ -92,6 +106,8 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
     val record by link.record.collectAsState()
     val device by link.watchDevice.collectAsState()
     val time by link.timeStatus.collectAsState()
+    val faces by link.faces.collectAsState()
+    val facesSpoken by link.facesSpoken.collectAsState()
     val choices by app.choices.state.collectAsState()
     val replies by app.replies.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
@@ -123,11 +139,16 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
                 .padding(bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Hero(state, watch, device)
+            val face = faces?.let { known -> known.state.faces.firstOrNull { it.id == known.state.current } }
+            Hero(state, watch, device, face, faces?.state?.facePhase, onOpenFaces)
             // The Do Not Disturb card only while it is shared (SPEC §4.7.4), and not beside the notification access card:
             // Android takes that access away with notification access, and giving that one back brings it back
             ProblemCards(state, notificationAccess, dndAccess = dndAccess || !notificationAccess || choices?.dndTogether != true, onAddAgain = { link.forgetThen(onAddAgain) })
             SettingsGroup(stringResource(R.string.header_on_watch)) {
+                // The watch's faces (faces SPEC §4.2), with the last known current one; not for a watch that doesn't speak of them
+                if (facesSpoken != false) {
+                    row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_watch, stringResource(R.string.title_faces), supporting = face?.name, onClick = onOpenFaces) }
+                }
                 row { shapes ->
                     val off = choices?.disabled?.size ?: 0
                     SettingsNavigationRow(
@@ -184,9 +205,13 @@ fun WatchScreen(onOpenSettings: () -> Unit, onOpenNotifications: () -> Unit, onO
     }
 }
 
-/** The hero (SPEC §4.7.1–§4.7.2): the shape carries the state, its line, one detail line. */
+/**
+ * The hero (SPEC §4.7.1–§4.7.2): the shape carries the state, its line, one detail line. Connected, the face on the
+ * wrist takes the shape's place once its picture is here, and opens the faces (faces SPEC §4.2); every other state
+ * keeps its shape – a face would look like a live watch.
+ */
 @Composable
-private fun Hero(state: LinkState, watch: WatchRecord, device: DeviceState?) {
+private fun Hero(state: LinkState, watch: WatchRecord, device: DeviceState?, face: WatchFace?, phase: FacePhase?, onOpenFaces: () -> Unit) {
     val context = LocalContext.current
     val (good, icon) = when (state) {
         LinkState.Connected -> true to R.drawable.ic_watch
@@ -224,13 +249,30 @@ private fun Hero(state: LinkState, watch: WatchRecord, device: DeviceState?) {
         false -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (state == LinkState.Connecting) {
-            ContainedLoadingIndicator(Modifier.size(88.dp))
-        } else {
-            // Cookie 9 for a good or a forgotten state, a circle for an absent one
-            val shape = if (good != false) MaterialShapes.Cookie9Sided.toShape() else MaterialShapes.Circle.toShape()
-            Box(Modifier.size(88.dp).clip(shape).background(container), contentAlignment = Alignment.Center) {
-                Icon(painterResource(icon), contentDescription = null, tint = content, modifier = Modifier.size(44.dp))
+        // The face's picture once it is here; with another face, the one before stays until the new one comes
+        val image = rememberFaceImage(face?.pictureHash?.takeIf { state == LinkState.Connected })
+        val named = face?.name.orEmpty()
+        Crossfade(image, animationSpec = MaterialTheme.motionScheme.fastEffectsSpec()) { shown ->
+            if (shown != null) {
+                FacePicture(
+                    shown,
+                    88.dp,
+                    badge = when (phase) {
+                        FacePhase.STARTING -> FaceBadge.BUSY
+                        FacePhase.FAILED -> FaceBadge.FAILED
+                        else -> FaceBadge.NONE
+                    },
+                    onClick = onOpenFaces,
+                    description = stringResource(R.string.content_description_faces, named),
+                )
+            } else if (state == LinkState.Connecting) {
+                ContainedLoadingIndicator(Modifier.size(88.dp))
+            } else {
+                // Cookie 9 for a good or a forgotten state, a circle for an absent one
+                val shape = if (good != false) MaterialShapes.Cookie9Sided.toShape() else MaterialShapes.Circle.toShape()
+                Box(Modifier.size(88.dp).clip(shape).background(container), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(icon), contentDescription = null, tint = content, modifier = Modifier.size(44.dp))
+                }
             }
         }
         Spacer(Modifier.width(20.dp))

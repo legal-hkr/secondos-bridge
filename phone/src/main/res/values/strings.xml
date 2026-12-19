@@ -272,4 +272,20 @@
     <string name="watch_button_top">Top button</string>
     <string name="watch_button_bottom">Bottom button</string>
     <string name="value_none">None</string>
+    <string name="title_faces">Faces</string>
+    <string name="content_description_faces">Faces, %s</string>
+    <string name="header_faces_visible">Visible</string>
+    <string name="header_faces_hidden">Hidden</string>
+    <string name="label_current_face">Current</string>
+    <string name="label_face_not_working">Not working</string>
+    <string name="label_face_hidden">Hidden</string>
+    <string name="label_face_setting">Setting…</string>
+    <string name="label_system_face">System face</string>
+    <string name="button_set_face">Set</string>
+    <string name="label_face_visible">Visible</string>
+    <string name="desc_face_visible">In the watch’s face picker</string>
+    <string name="desc_face_always_visible">The current face is always visible</string>
+    <string name="msg_face_hidden">Face hidden (%s).</string>
+    <string name="msg_face_removed">The face is no longer on the watch (%s).</string>
+    <string name="desc_no_faces">Faces will appear when the watch connects.</string>
 </resources>

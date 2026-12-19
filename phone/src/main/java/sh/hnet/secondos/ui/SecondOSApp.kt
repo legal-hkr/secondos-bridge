@@ -42,6 +42,7 @@ import sh.hnet.secondos.ui.add.ConnectScreen
 import sh.hnet.secondos.ui.add.ScannerScreen
 import sh.hnet.secondos.ui.add.WelcomeScreen
 import sh.hnet.secondos.ui.components.launchSnackbar
+import sh.hnet.secondos.ui.faces.FacesScreen
 import sh.hnet.secondos.ui.notifications.NotificationAppsScreen
 import sh.hnet.secondos.ui.notifications.NotificationsScreen
 import sh.hnet.secondos.ui.replies.QuickRepliesScreen
@@ -159,6 +160,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                             onOpenSettings = { open(Screen.Settings) },
                             onOpenNotifications = { open(Screen.Notifications) },
                             onOpenReplies = { open(Screen.Replies) },
+                            onOpenFaces = { open(Screen.Faces) },
                             onOpenWatchSettings = { open(Screen.WatchSettings) },
                             onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
                             onAddAgain = { reset(Screen.Welcome); open(Screen.Scan) },
@@ -176,6 +178,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.Notifications> { NotificationsScreen(onBack = back, onOpenApps = { open(Screen.NotificationApps) }) }
                     entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
+                    entry<Screen.Faces> { FacesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchSettings> { WatchSettingsScreen(onBack = back, onOpen = { open(Screen.WatchSettingsPage(it)) }) }
                     entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, onOpenChoice = { open(Screen.WatchChoice(it)) }, snackbars = snackbars, messageScope = scope) }
                     // Back only from this page: a second tap while it leaves must not take the page under it away too (review)

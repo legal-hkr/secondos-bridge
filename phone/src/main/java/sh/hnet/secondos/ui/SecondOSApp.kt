@@ -176,7 +176,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchSettings> { WatchSettingsScreen(onBack = back, onOpen = { open(Screen.WatchSettingsPage(it)) }) }
-                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back) }
+                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }
                     entry<Screen.Backup> { BackupScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.Reset> { ResetScreen(onBack = back) }

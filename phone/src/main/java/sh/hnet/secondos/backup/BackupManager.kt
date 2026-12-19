@@ -2,16 +2,29 @@ package sh.hnet.secondos.backup
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import sh.hnet.secondos.BuildConfig
+import sh.hnet.secondos.link.LinkState
+import sh.hnet.secondos.link.WatchLink
 import sh.hnet.secondos.notifications.AppChoices
 import sh.hnet.secondos.notifications.QuickReplyRules
 import sh.hnet.secondos.notifications.QuickReplyStore
@@ -21,9 +34,10 @@ import java.time.Instant
 /**
  * Backup and restore (SPEC §4.12.4), as the family's (News's `BackupManager`): writes the user's choices to a file
  * they picked, and reads one back. A restore replaces them; the watch gets the quick replies at once and the app
- * choices apply to what is posted from then on. Nothing is logged.
+ * choices apply to what is posted from then on. The watch's own settings have a backup of their own (LOGIKA-5),
+ * made from and restored to the connected watch. Nothing is logged.
  */
-class BackupManager(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore) {
+class BackupManager(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val link: WatchLink, scope: CoroutineScope) {
     private val resolver = context.contentResolver
     private val stamps = context.getSharedPreferences("stamps", Context.MODE_PRIVATE)
     private val _lastBackup = MutableStateFlow(stamps.getLong(LAST_BACKUP, 0L).takeIf { it > 0 })
@@ -31,28 +45,160 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     /** When the last backup was saved on this phone; null before the first. Not a setting. */
     val lastBackup: StateFlow<Long?> = _lastBackup.asStateFlow()
 
+    private val _lastWatchBackup = MutableStateFlow(stamps.getLong(LAST_WATCH_BACKUP, 0L).takeIf { it > 0 })
+
+    /** When this watch's settings were last backed up on this phone ([createWatch]); another watch added since has none (review). */
+    val lastWatchBackup: StateFlow<Long?> = combine(_lastWatchBackup, link.record) { stamp, watch ->
+        stamp?.takeIf { watch != null && watch.associationId == stamps.getInt(LAST_WATCH_BACKUP_OF, NO_WATCH) }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    private val restoring = Mutex()
+    private val _restoringWatch = MutableStateFlow(false)
+
+    /** The watch's settings are being restored: the page says so and takes no other backup or restore of the watch meanwhile. */
+    val restoringWatch: StateFlow<Boolean> = _restoringWatch.asStateFlow()
+
     sealed interface Created {
         data class Saved(val fileName: String) : Created
         data class Failed(val fileName: String, val details: String) : Created
+
+        /** The watch's backup, without the watch to make it from. */
+        data object NoWatch : Created
     }
 
     /** A picked file: checked ([check]), or not readable at all ([check] null, with [details]). */
     data class Picked(val fileName: String, val check: BackupCheck?, val details: String? = null)
 
-    suspend fun create(uri: Uri): Created = withContext(Dispatchers.IO) {
+    suspend fun create(uri: Uri): Created = write(uri, LAST_BACKUP, _lastBackup) { Backup.encode(snapshot()) }
+
+    /**
+     * The watch is there to make a backup from or restore one to: connected, and its options heard in this session –
+     * the link is up a moment before the watch's first report, and what was heard before it went is no longer
+     * known to hold (review). Waits that moment out.
+     */
+    suspend fun watchReady(): Boolean {
+        if (link.state.value != LinkState.Connected) return false
+        return withTimeoutOrNull(READY_WAIT_MS) {
+            combine(link.state, link.optionsReport) { state, report -> if (state != LinkState.Connected) false else if (report.fresh) true else null }.filterNotNull().first()
+        } ?: false
+    }
+
+    /**
+     * The watch's settings to a file (LOGIKA-5, D84–D85), as the connected watch reports them now. Without the watch
+     * or with nothing to keep, no file: the one the picker made isn't left behind empty, and a backup of nothing
+     * would look whole (as the family's data backups).
+     */
+    suspend fun createWatch(uri: Uri): Created {
+        val options = if (watchReady()) WatchBackup.snapshot(link.options.value) else emptyList()
+        val watch = link.record.value
+        if (options.isEmpty() || watch == null) {
+            withContext(Dispatchers.IO) { removeDocument(uri) }
+            return Created.NoWatch
+        }
+        return write(uri, LAST_WATCH_BACKUP, _lastWatchBackup, before = { stamps.edit { putInt(LAST_WATCH_BACKUP_OF, watch.associationId) } }) {
+            Backup.encode(
+                WatchBackupFile(
+                    appVersion = BuildConfig.VERSION_NAME.removePrefix("v"),
+                    appVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                    createdAt = Instant.now().toString(),
+                    watchSystem = watch.systemVersion,
+                    options = options,
+                ),
+            )
+        }
+    }
+
+    /** How restoring the watch's settings ended. */
+    sealed interface WatchRestored {
+        /** [restored] of the backup's [total] options are on the watch as the backup has them; [left]: the keys of the others. */
+        data class Done(val restored: Int, val total: Int, val left: List<String>) : WatchRestored
+
+        /** The backup has nothing a watch's backup keeps. */
+        data object Nothing : WatchRestored
+
+        /** No watch to restore to: nothing was sent. */
+        data object NotConnected : WatchRestored
+
+        /** The link went after the changes had left: what the watch took isn't known. */
+        data object ConnectionLost : WatchRestored
+    }
+
+    /**
+     * Sets the connected watch's options as [backup] has them (D86): each one this watch has and takes, the others
+     * left and named. One restore at a time, and to its end whatever becomes of the screen that asked – a recreated
+     * page (dark theme, font size) must not leave the watch with the brightness mode changed and its level not
+     * (review).
+     */
+    suspend fun restoreWatch(backup: WatchBackupFile): WatchRestored = withContext(NonCancellable) {
+        restoring.withLock {
+            _restoringWatch.value = true
+            try {
+                restoreNow(backup)
+            } finally {
+                _restoringWatch.value = false
+            }
+        }
+    }
+
+    private suspend fun restoreNow(backup: WatchBackupFile): WatchRestored {
+        if (!watchReady()) return WatchRestored.NotConnected
+        val plan = WatchBackup.plan(backup, link.options.value)
+        if (plan.wanted.isEmpty() && plan.left.isEmpty()) return WatchRestored.Nothing
+        if (plan.changes.isNotEmpty()) {
+            val before = link.optionsReport.value.number
+            if (!link.setOptions(plan.changes)) return WatchRestored.NotConnected
+            // The watch answers every change with its options. Waited for until it has them all as asked; once every
+            // change is answered, only while it still speaks – a report of its own may have stood in for an answer,
+            // and a language change takes it a few seconds (review)
+            val deadline = SystemClock.elapsedRealtime() + RESTORE_WAIT_MS
+            while (WatchBackup.missing(plan.wanted, link.options.value).isNotEmpty()) {
+                if (link.state.value != LinkState.Connected) return WatchRestored.ConnectionLost
+                val seen = link.optionsReport.value.number
+                val answered = seen >= before + plan.changes.size
+                val wait = minOf(if (answered) RESTORE_QUIET_MS else RESTORE_WAIT_MS, deadline - SystemClock.elapsedRealtime())
+                if (wait <= 0) break
+                withTimeoutOrNull(wait) {
+                    combine(link.optionsReport, link.state) { report, state -> report.number != seen || state != LinkState.Connected }.first { it }
+                } ?: break
+            }
+        }
+        val missing = WatchBackup.missing(plan.wanted, link.options.value)
+        if (missing.isNotEmpty() && link.state.value != LinkState.Connected) return WatchRestored.ConnectionLost
+        return WatchRestored.Done(plan.wanted.size - missing.size, plan.wanted.size + plan.left.size, plan.left + missing)
+    }
+
+    /** Writes what [text] gives to the picked file and notes when, under [stamp] ([before] the note: what goes with it). */
+    private suspend fun write(uri: Uri, stamp: String, last: MutableStateFlow<Long?>, before: () -> Unit = {}, text: suspend () -> String): Created = withContext(Dispatchers.IO) {
         val fileName = displayName(uri) ?: uri.lastPathSegment.orEmpty()
         try {
-            val text = Backup.encode(snapshot())
-            (resolver.openOutputStream(uri, "wt") ?: throw IOException("No output")).use { it.write(text.toByteArray()) }
+            val content = text()
+            (resolver.openOutputStream(uri, "wt") ?: throw IOException("No output")).use { it.write(content.toByteArray()) }
             val now = System.currentTimeMillis()
-            stamps.edit { putLong(LAST_BACKUP, now) }
-            _lastBackup.value = now
+            before()
+            stamps.edit { putLong(stamp, now) }
+            last.value = now
             Created.Saved(fileName)
+        } catch (e: CancellationException) {
+            // Not a failure: the caller went away (the family's, from Keyboard)
+            throw e
         } catch (e: IOException) {
+            removeDocument(uri)
             Created.Failed(fileName, e.javaClass.simpleName + (e.message?.let { ": $it" } ?: ""))
         } catch (e: RuntimeException) {
+            removeDocument(uri)
             // SecurityException, and whatever a document provider throws across to its caller (review)
             Created.Failed(fileName, e.javaClass.simpleName)
+        }
+    }
+
+    /** The file the picker made, when nothing was written to it; one picked to be written over and left whole is the user's older backup (the family's, from Keyboard). */
+    private fun removeDocument(uri: Uri) {
+        val size = runCatching { resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null } }.getOrNull()
+        if (size != 0L) return
+        try {
+            DocumentsContract.deleteDocument(resolver, uri)
+        } catch (_: Exception) {
+            // A provider that doesn't delete: the empty file stays, nothing more to be done about it
         }
     }
 
@@ -105,6 +251,17 @@ class BackupManager(private val context: Context, private val choices: AppChoice
 
     private companion object {
         const val LAST_BACKUP = "last_backup"
+        const val LAST_WATCH_BACKUP = "last_watch_backup"
+
+        const val LAST_WATCH_BACKUP_OF = "last_watch_backup_of"
+        const val NO_WATCH = -1
+
+        /** How long the watch's first report of a session is waited for. */
+        const val READY_WAIT_MS = 5_000L
+
+        /** How long the watch has to answer a restore's changes, and how long it may be silent once it has answered them all. */
+        const val RESTORE_WAIT_MS = 20_000L
+        const val RESTORE_QUIET_MS = 3_000L
 
         /** Far above any real backup: a few hundred package names and fifty short replies. */
         const val MAX_BYTES = 1_048_576

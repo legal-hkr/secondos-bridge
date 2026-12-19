@@ -51,8 +51,8 @@ class SecondOSApplication : Application() {
         notifications = NotificationRelay(this, choices, replies, icons, blobs, scope)
         media = MediaRelay(this, icons, blobs, scope)
         dnd = PhoneDnd(this, choices, scope)
-        backup = BackupManager(this, choices, replies)
         link = WatchLink(this, store, keys, notifications, dnd, media)
+        backup = BackupManager(this, choices, replies, link, scope)
         pairing = Pairing(this, store, keys, link)
     }
 }

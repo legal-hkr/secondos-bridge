@@ -12,7 +12,7 @@ import kotlinx.serialization.json.jsonObject
 /**
  * SecondOS's backup file (SPEC §4.12.4), shaped as the family's (News's): what the user chose in the app – the apps
  * switched off, Do Not Disturb shared with the watch, the quick replies in their order. Never the watch: no keys, no
- * association, no addresses, none of the watch's options, nothing of a notification. Not the app language either, as
+ * association, no addresses, nothing of a notification; the watch's options have a file of their own ([WatchBackupFile]). Not the app language either, as
  * in the family. Pure Kotlin, so the format is unit-tested.
  */
 @Serializable
@@ -45,6 +45,9 @@ data class BackupSettings(
 sealed interface BackupCheck {
     data class Valid(val backup: BackupFile) : BackupCheck
 
+    /** A backup of the watch's settings ([WatchBackupFile]): restored to the connected watch. */
+    data class Watch(val backup: WatchBackupFile) : BackupCheck
+
     /** Not JSON, or JSON of something else. */
     data class NotOurs(val details: String) : BackupCheck
 
@@ -64,6 +67,8 @@ object Backup {
 
     fun encode(backup: BackupFile): String = json.encodeToString(BackupFile.serializer(), backup)
 
+    fun encode(backup: WatchBackupFile): String = json.encodeToString(WatchBackupFile.serializer(), backup)
+
     /** Checks [text] in order: JSON at all, our format, a version we read, then the content. */
     fun check(text: String): BackupCheck {
         val root = try {
@@ -73,12 +78,17 @@ object Backup {
         } catch (e: IllegalArgumentException) {
             return BackupCheck.NotOurs(e.message ?: "Not a JSON object")
         }
-        if (root.string("format") != BackupFile.FORMAT) return BackupCheck.NotOurs("format: ${root.string("format") ?: "absent"}")
+        // The app's backup or the watch's: told apart by the format, as the family's two backups are
+        val watch = when (root.string("format")) {
+            BackupFile.FORMAT -> false
+            WatchBackupFile.FORMAT -> true
+            else -> return BackupCheck.NotOurs("format: ${root.string("format") ?: "absent"}")
+        }
         // A primitive only: an array or an object there is somebody else's file, not a crash (review)
         val version = (root["formatVersion"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 1 } ?: return BackupCheck.NotOurs("formatVersion absent")
-        if (version > BackupFile.FORMAT_VERSION) return BackupCheck.Newer(version)
+        if (version > (if (watch) WatchBackupFile.FORMAT_VERSION else BackupFile.FORMAT_VERSION)) return BackupCheck.Newer(version)
         return try {
-            BackupCheck.Valid(json.decodeFromJsonElement(BackupFile.serializer(), root))
+            if (watch) BackupCheck.Watch(json.decodeFromJsonElement(WatchBackupFile.serializer(), root)) else BackupCheck.Valid(json.decodeFromJsonElement(BackupFile.serializer(), root))
         } catch (e: SerializationException) {
             BackupCheck.NotOurs(e.message ?: "Malformed backup")
         } catch (e: IllegalArgumentException) {

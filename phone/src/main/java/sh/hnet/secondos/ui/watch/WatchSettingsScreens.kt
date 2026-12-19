@@ -15,6 +15,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,8 +33,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import sh.hnet.secondos.R
 import sh.hnet.secondos.SecondOSApplication
+import sh.hnet.secondos.backup.WatchBackup
 import sh.hnet.secondos.link.LinkState
 import sh.hnet.secondos.link.OptionsReport
 import sh.hnet.secondos.protocol.wire.OptionKeys
@@ -48,13 +51,14 @@ import sh.hnet.secondos.ui.components.SettingsPage
 import sh.hnet.secondos.ui.components.SettingsSliderRow
 import sh.hnet.secondos.ui.components.SingleChoiceDialog
 import sh.hnet.secondos.ui.components.settingsRowColors
+import sh.hnet.secondos.ui.settings.WatchBackupScreen
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /** The longest watch name the watch keeps (SPEC §4.12.2). */
-private const val NAME_LIMIT = 30
+private const val NAME_LIMIT = WatchBackup.MAX_NAME
 
 /** The watch's options as the page has them: what the watch last said, and whether it is there to be told. */
 private class WatchOptions(val all: List<OptionValue>, val report: OptionsReport, val connected: Boolean, val set: (key: String, bool: Boolean?, string: String?, number: Long?) -> Unit) {
@@ -103,11 +107,15 @@ fun WatchSettingsScreen(onBack: () -> Unit, onOpen: (WatchPage) -> Unit) {
             page(WatchPage.SYSTEM, R.drawable.ic_settings, R.string.header_system, OptionKeys.LANGUAGE, OptionKeys.TIME_FORMAT)
             page(WatchPage.ABOUT, R.drawable.ic_info, R.string.watch_about, OptionKeys.WATCH_NAME, OptionKeys.ABOUT_MODEL, OptionKeys.ABOUT_SECONDOS)
         }
+        // Not one of the watch's own pages: the backup of these settings, kept by the phone for this watch (owner, 19 Dec 2026)
+        SettingsGroup {
+            row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_settings_backup_restore, stringResource(R.string.title_backup), onClick = { onOpen(WatchPage.BACKUP) }) }
+        }
     }
 }
 
 @Composable
-fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit) {
+fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
     when (page) {
         WatchPage.PHONE -> WatchOptionsPage(stringResource(R.string.watch_phone), onBack) { options ->
             SettingsGroup {
@@ -177,6 +185,7 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit) {
             }
         }
         WatchPage.ABOUT -> AboutPage(onBack)
+        WatchPage.BACKUP -> WatchBackupScreen(onBack, snackbars, messageScope)
     }
 }
 
@@ -358,7 +367,7 @@ private fun ChoiceRow(shapes: ListItemShapes, @DrawableRes icon: Int, title: Str
 
 /** Under the title while the watch is away: the watch's rows show its last values, disabled (SPEC §4.12.2). */
 @Composable
-private fun NotConnectedLine() {
+internal fun NotConnectedLine() {
     Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.ic_watch_off), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))

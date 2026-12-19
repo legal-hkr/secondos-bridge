@@ -15,6 +15,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -27,7 +28,12 @@ import kotlinx.coroutines.launch
 import sh.hnet.secondos.R
 
 /** An error's sentence and its details, for the Show dialog. */
-class ErrorDetails(val message: String, val details: String)
+class ErrorDetails(val message: String, val details: String) {
+    companion object {
+        /** Keeps a shown dialog through a recreated screen (dark theme, font size, the app's language): the family's, from Keyboard. */
+        val saver: Saver<ErrorDetails?, List<String>> = Saver(save = { error -> error?.let { listOf(it.message, it.details) } }, restore = { ErrorDetails(it[0], it[1]) })
+    }
+}
 
 /** Shows an error snackbar with Show, which opens its details. */
 fun CoroutineScope.reportFailure(snackbars: SnackbarHostState, message: String, details: String, show: String, onShow: (ErrorDetails) -> Unit) = launch {

@@ -3,9 +3,9 @@ package sh.hnet.secondos.ui
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
 
-/** The pages of the watch's settings, in the order of the watch's own Settings (LOGIKA-5). */
+/** The pages of the watch's settings, in the order of the watch's own Settings (LOGIKA-5); last the backup of them, which is the phone's. */
 @Serializable
-enum class WatchPage { PHONE, DISPLAY, VIBRATION, BATTERY, HOME, SYSTEM, ABOUT }
+enum class WatchPage { PHONE, DISPLAY, VIBRATION, BATTERY, HOME, SYSTEM, ABOUT, BACKUP }
 
 /** The pages of the one back stack (SPEC §3). */
 @Serializable

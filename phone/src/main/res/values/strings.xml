@@ -175,7 +175,7 @@
     <string name="title_settings_group_data">Data</string>
     <string name="title_backup">Backup and restore</string>
     <string name="desc_backup_row">Save to a file and restore</string>
-    <string name="msg_backup_intro">The backup holds the chosen apps and quick replies, but not the watch: on a new phone, you add it again.</string>
+    <string name="msg_backup_intro">The backup holds the chosen apps and quick replies, but not the watch: on a new phone, you add it again. The watch’s settings have a backup of their own, in the watch’s settings.</string>
     <string name="label_create_backup">Create backup</string>
     <string name="label_saving_backup">Saving…</string>
     <string name="label_last_backup">Last backup: %s</string>
@@ -254,4 +254,17 @@
     <string name="value_seconds">%d s</string>
     <string name="value_minutes">%d min</string>
     <string name="value_gigabytes" translatable="false">%s GB</string>
+
+    <!-- The backup of the watch's settings (LOGIKA-5, D84–D86): a second group on the backup page, a file of its own -->
+    <string name="desc_restore_watch_backup">Replaces this watch’s settings</string>
+    <string name="msg_restore_watch_summary">This watch’s settings will be replaced with the backup’s, its name and language included.</string>
+    <string name="msg_watch_restored">Watch settings restored</string>
+    <string name="msg_watch_restored_partly">Watch settings restored: %1$d of %2$d.</string>
+    <string name="error_watch_not_connected">The watch isn’t connected.</string>
+    <string name="label_restoring_watch">Restoring…</string>
+    <string name="msg_watch_nothing_to_restore">The backup holds no watch settings.</string>
+    <string name="error_watch_restore_lost">The connection to the watch was lost. Some settings may not have been restored.</string>
+    <string name="msg_watch_backup_intro">The backup holds what is set here, in the watch’s settings. It doesn’t hold the PIN, Wi-Fi networks or paired devices.</string>
+    <string name="error_watch_backup_in_app"><![CDATA[<b>%s</b> is a backup of a watch’s settings. Restore it in Watch › Settings › Backup and restore.]]></string>
+    <string name="error_app_backup_in_watch"><![CDATA[<b>%s</b> is a backup of the app’s settings. Restore it in Settings › Backup and restore.]]></string>
 </resources>

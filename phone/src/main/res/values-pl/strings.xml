@@ -177,7 +177,7 @@
     <string name="title_settings_group_data">Dane</string>
     <string name="title_backup">Kopia zapasowa</string>
     <string name="desc_backup_row">Zapis do pliku i przywracanie</string>
-    <string name="msg_backup_intro">Kopia obejmuje wybrane aplikacje i szybkie odpowiedzi, ale nie zegarek: na nowym telefonie trzeba dodać go ponownie.</string>
+    <string name="msg_backup_intro">Kopia obejmuje wybrane aplikacje i szybkie odpowiedzi, ale nie zegarek: na nowym telefonie trzeba dodać go ponownie. Ustawienia zegarka mają własną kopię, w ustawieniach zegarka.</string>
     <string name="label_create_backup">Utwórz kopię</string>
     <string name="label_saving_backup">Zapisywanie…</string>
     <string name="label_last_backup">Ostatnia kopia: %s</string>
@@ -253,4 +253,17 @@
     <string name="value_at_percent">Przy %d%%</string>
     <string name="value_seconds">%d s</string>
     <string name="value_minutes">%d min</string>
+
+    <!-- The backup of the watch's settings (LOGIKA-5, D84–D86): a second group on the backup page, a file of its own -->
+    <string name="desc_restore_watch_backup">Zastępuje ustawienia tego zegarka</string>
+    <string name="msg_restore_watch_summary">Ustawienia tego zegarka zostaną zastąpione tymi z kopii, także jego nazwa i język.</string>
+    <string name="msg_watch_restored">Przywrócono ustawienia zegarka</string>
+    <string name="msg_watch_restored_partly">Przywrócono ustawienia zegarka: %1$d z %2$d.</string>
+    <string name="error_watch_not_connected">Zegarek nie jest połączony.</string>
+    <string name="label_restoring_watch">Przywracanie…</string>
+    <string name="msg_watch_nothing_to_restore">Kopia nie zawiera ustawień zegarka.</string>
+    <string name="error_watch_restore_lost">Połączenie z zegarkiem zostało przerwane. Część ustawień mogła nie zostać przywrócona.</string>
+    <string name="msg_watch_backup_intro">Kopia obejmuje to, co ustawia się tutaj, w ustawieniach zegarka. Nie obejmuje kodu PIN, sieci Wi-Fi ani sparowanych urządzeń.</string>
+    <string name="error_watch_backup_in_app"><![CDATA[Plik <b>%s</b> to kopia ustawień zegarka. Przywróć ją w sekcji Zegarek › Ustawienia › Kopia zapasowa.]]></string>
+    <string name="error_app_backup_in_watch"><![CDATA[Plik <b>%s</b> to kopia ustawień aplikacji. Przywróć ją w Ustawieniach › Kopia zapasowa.]]></string>
 </resources>

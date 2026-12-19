@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -111,8 +112,12 @@ sealed interface LinkState {
 /** The services the phone speaks (stage 1, and the notifications of stage 2) (LOGIKA-2 §5). */
 internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS)
 
-/** A report of the watch's options: its [number] among those this app got, and when it came (elapsed real time). */
-data class OptionsReport(val number: Int, val at: Long)
+/**
+ * A report of the watch's options: its [number] among those this app got, when it came (elapsed real time), and
+ * whether it is [fresh] – of the session that is up now. Without that the options are what a watch last said before
+ * it went, or nothing yet: the link is up a moment before the watch's first report.
+ */
+data class OptionsReport(val number: Int, val at: Long, val fresh: Boolean = false)
 
 /**
  * The link to the added watch (LOGIKA-2 §4–§6): connects while the system says the watch is near (or the app is on
@@ -148,6 +153,9 @@ class WatchLink(
     val options: StateFlow<List<OptionValue>> = _options.asStateFlow()
 
     private val _optionsReport = MutableStateFlow(OptionsReport(0, 0))
+
+    /** A session began or ended: what [options] holds is no longer, or not yet, what the watch says now. */
+    private fun optionsStale() = _optionsReport.update { it.copy(fresh = false) }
 
     /** Which report [options] came with, and when: a row that keeps a value of its own goes back to the watch's with each. */
     val optionsReport: StateFlow<OptionsReport> = _optionsReport.asStateFlow()
@@ -366,6 +374,7 @@ class WatchLink(
     ): Outcome {
         val current = Session(secure)
         session = current
+        optionsStale()
         onStarted()
         try {
             val local = localHello()
@@ -408,6 +417,7 @@ class WatchLink(
         } finally {
             current.close()
             if (session === current) session = null
+            optionsStale()
             store.update { it.copy(lastSeen = System.currentTimeMillis()) }
             if (_state.value == LinkState.Connected) _state.value = LinkState.Connecting
         }
@@ -458,7 +468,7 @@ class WatchLink(
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
             is OptionsState -> {
                 _options.value = message.options
-                _optionsReport.value = OptionsReport(_optionsReport.value.number + 1, SystemClock.elapsedRealtime())
+                _optionsReport.update { OptionsReport(it.number + 1, SystemClock.elapsedRealtime(), fresh = true) }
                 message.options.firstOrNull { it.key == sh.hnet.secondos.protocol.wire.OptionKeys.WATCH_NAME }?.stringValue?.let { name ->
                     store.update { it.copy(name = name) }
                 }
@@ -466,6 +476,21 @@ class WatchLink(
             else -> Unit
         }
         return null
+    }
+
+    /** Sends several changed options, one after another in their order; false when the link went before all had left. */
+    suspend fun setOptions(changes: List<SetOption>): Boolean {
+        val current = session ?: return false
+        return try {
+            changes.forEach { current.send(it) }
+            true
+        } catch (e: IOException) {
+            Log.i(TAG, "Options not sent: ${e.javaClass.simpleName}")
+            false
+        } catch (_: CryptoFailure) {
+            // The session closed meanwhile
+            false
+        }
     }
 
     /** Sends a changed option; the watch answers with its new state (SPEC §4.12.2). */

@@ -41,6 +41,8 @@ import sh.hnet.secondos.protocol.wire.NotificationsWanted
 import sh.hnet.secondos.protocol.wire.PhoneMessage
 import sh.hnet.secondos.protocol.wire.PhoneNotification
 import sh.hnet.secondos.protocol.wire.Service
+import sh.hnet.secondos.protocol.wire.OptionChoice
+import sh.hnet.secondos.protocol.wire.OptionChoices
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.OptionsState
@@ -183,6 +185,19 @@ class FormatTest {
         assertEquals(state, Codec.decode(Codec.frame(state)))
         assertEquals("0a0174" + "301e" + "3814" + "381e", hex(OptionsState(0, listOf(OptionValue("t", numberValue = 15, numberChoices = listOf(10, 15))))).substringAfter("1209"))
         assertEquals("0a0174" + "2001", hex(SetOption("t", numberValue = -1)))
+    }
+
+    @Test fun choicesTravelAsABlob() {
+        val choices = OptionChoices(listOf(OptionChoice(""), OptionChoice("a.b/.C", "Zegar", "ab"), OptionChoice("d.e/.F", "Muzyka")))
+        val bytes = choices.encode()
+        assertEquals(choices, OptionChoices.decode(bytes))
+        // The first choice is the empty one: a value field with nothing in it is still a choice
+        assertEquals("0a02" + "0a00" + "0a13" + "0a06612e622f2e43" + "12055a65676172" + "1a026162", bytes.toHex().take(4 + 4 + 4 + 16 + 14 + 8))
+        assertNull(OptionChoices.decode(byteArrayOf(0x0a, 0x7f)))
+        val option = OptionValue("button_top", stringValue = "a.b/.C", choicesHash = "ab")
+        // The option names its list in field 9
+        assertEquals("0a0174" + "4a026162", Codec.frame(OptionsState(0, listOf(OptionValue("t", choicesHash = "ab")))).body.toHex().substringAfter("1207"))
+        assertEquals(option, (Codec.decode(Codec.frame(OptionsState(1, listOf(option)))) as OptionsState).options.single())
     }
 
     @Test fun notificationPicturesGolden() {

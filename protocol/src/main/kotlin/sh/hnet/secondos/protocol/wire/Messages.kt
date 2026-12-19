@@ -165,7 +165,39 @@ data class OptionValue(
     @ProtoNumber(7) @ProtoType(ProtoIntegerType.SIGNED) val numberChoices: List<Long> = emptyList(),
     /** The texts the option takes (a language's tag), as [numberChoices]. */
     @ProtoNumber(8) val stringChoices: List<String> = emptyList(),
+    /**
+     * The texts the option takes when they are many and have names and pictures (the watch's apps): the hash of an
+     * [OptionChoices], which the phone asks for as a blob ([BlobRequest]) – once, not with every state.
+     */
+    @ProtoNumber(9) val choicesHash: String? = null,
 )
+
+/** An option's choices that travel as a blob ([OptionValue.choicesHash]): each value with the name to show for it. */
+@Serializable
+data class OptionChoices(@ProtoNumber(1) val choices: List<OptionChoice> = emptyList()) {
+    fun encode(): ByteArray = Codec.protoBuf.encodeToByteArray(serializer(), this)
+
+    companion object {
+        /** Null for bytes that aren't one. */
+        fun decode(bytes: ByteArray): OptionChoices? = try {
+            Codec.protoBuf.decodeFromByteArray(serializer(), bytes)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: IndexOutOfBoundsException) {
+            // Cut short inside a field, as Codec's own reading meets it
+            null
+        }
+    }
+}
+
+/**
+ * One choice: the [value] the option takes, its [label] in the watch's language (empty: the phone names it – the
+ * choice of nothing), and its picture's hash, asked for as a blob (an app's icon).
+ */
+@Serializable
+data class OptionChoice(@ProtoNumber(1) val value: String, @ProtoNumber(2) val label: String = "", @ProtoNumber(3) val iconHash: String? = null)
 
 /** The phone changes an option; the watch applies it and sends a new [OptionsState]. */
 @Serializable
@@ -185,6 +217,10 @@ object OptionKeys {
     const val WRIST_RAISE = "wrist_raise"
     const val TAP_TO_WAKE = "tap_to_wake"
     const val MEDIA_AUTO_SHOW = "media_auto_show"
+
+    /** The app a button opens: its component, flattened; empty for none. One of the choices behind [OptionValue.choicesHash]. */
+    const val BUTTON_TOP = "button_top"
+    const val BUTTON_BOTTOM = "button_bottom"
 
     // Display
     const val ALWAYS_ON = "always_on"

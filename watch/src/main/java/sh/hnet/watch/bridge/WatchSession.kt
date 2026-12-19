@@ -530,6 +530,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                 optionReceiver = broadcasts
             }
         }
+        // What changed while the apps were asked – between the session's first reading and this – is read now (review)
+        soon()
         if (watched.any { it == null } && attemptsLeft > 1) onOptions(FOLLOW_RETRY_MS) { followOptions(attemptsLeft - 1) }
     }
 

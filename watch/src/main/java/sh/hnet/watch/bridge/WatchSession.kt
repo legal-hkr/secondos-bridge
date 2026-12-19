@@ -44,6 +44,8 @@ import sh.hnet.secondos.protocol.wire.FaceStyle
 import sh.hnet.secondos.protocol.wire.FaceStyleRequest
 import sh.hnet.secondos.protocol.wire.Forget
 import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.KeptStyles
+import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
@@ -65,6 +67,7 @@ import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.SetFace
 import sh.hnet.secondos.protocol.wire.SetFaceStyle
 import sh.hnet.secondos.protocol.wire.SetFaceVisible
+import sh.hnet.secondos.protocol.wire.SetKeptStyle
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.TimeChanged
 import sh.hnet.secondos.protocol.wire.TimeRequest
@@ -143,6 +146,10 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private var styleFollowed: String? = null
     private var sentStyle: FaceStyle? = null
     private var stylesAnswered = 0
+
+    /** The styles the launcher keeps for its faces, for the phone's backup: how many the phone gave in this session ([KeptStyles.answered]) and the token of its last asking. */
+    private var keptAnswered = 0
+    private var keptToken = 0
     private val facesChangedThenStyle = Runnable {
         sendFaces(force = false)
         sendStyle(force = false)
@@ -181,6 +188,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
 
     /** The phone speaks the faces service. */
     private var faces = false
+
+    /** The phone and the watch agreed on the faces' kept styles too (the faces service from its third version). */
+    private var keptStyles = false
 
     /** What the notifications send: written by a coroutine of the session, so their callers (the main thread too) never wait for the link. */
     private val outbox = Channel<Message>(Channel.UNLIMITED)
@@ -237,6 +247,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     blobs = notifications && agreement.has(Service.BLOBS)
                     optionBlobs = agreement.has(Service.BLOBS)
                     faces = agreement.has(Service.FACES)
+                    keptStyles = faces && (agreement.services[Service.FACES.id] ?: 0) >= 3
                     media = blobs && agreement.has(Service.MEDIA)
                 }
             }
@@ -422,6 +433,17 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                 dropPreviews(previewsWanted.size - PREVIEWS_WANTED)
                 if (previewsWanted.size == 1) onOptions(work = drawPreview)
             }
+            is KeptStylesRequest -> if (keptStyles) onOptions {
+                keptToken = message.token
+                sendKeptStyles()
+            }
+            is SetKeptStyle -> if (keptStyles) onOptions {
+                // The face on the watch may change with it: the pictures asked for were of it as it was
+                dropPreviews(previewsWanted.size)
+                bridge.faces.setKeptStyle(message.id, message.values)
+                keptAnswered++
+                sendKeptStyles()
+            }
             is NotificationSet -> bridge.notifications.onSet(message.keys)
             is NotificationPosted -> bridge.notifications.onPosted(message.notification, message.silent)
             is NotificationRemoved -> bridge.notifications.onRemoved(message.key)
@@ -569,6 +591,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             Log.w(TAG, "Faces not sent: too large")
         }
     }
+
+    /** The styles the launcher keeps for its faces, named for the phone to ask for: what it asked, and what is kept once it gave one. */
+    private fun sendKeptStyles() = send(KeptStyles(bridge.faces.keptStyles(), keptAnswered, keptToken))
 
     /** Draws the picture asked for longest ago and answers with it; the next one waits for whatever else came meanwhile. */
     private fun drawNextPreview() {

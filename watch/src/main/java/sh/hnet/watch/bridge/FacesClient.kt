@@ -13,6 +13,9 @@ import sh.hnet.secondos.protocol.wire.FacePhase
 import sh.hnet.secondos.protocol.wire.FaceSchema
 import sh.hnet.secondos.protocol.wire.FaceStyle
 import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.KeptStyle
+import sh.hnet.secondos.protocol.wire.KeptStyleSet
+import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.StyleKind
 import sh.hnet.secondos.protocol.wire.StyleOption
 import sh.hnet.secondos.protocol.wire.StyleSetting
@@ -37,7 +40,12 @@ import sh.hnet.secondos.protocol.wire.WatchFace
  *   empty for a face that isn't running or has none;
  * - `set_style`, a face's id as the argument: the `values` of the extras to the running face;
  * - `preview`, a face's id as the argument: the running face drawn with the `values` of the extras, nothing
- *   applied – the picture's hash as `picture`.
+ *   applied – the picture's hash as `picture`;
+ * - `kept_styles`: the styles the launcher keeps for its faces, a bundle each in `styles` – the face's `id` and its
+ *   `values` (`setting`, and `value`: the bytes the face holds, in hexadecimal) –, of every face a person has
+ *   changed, whichever is on the watch;
+ * - `set_kept_style`, a face's id as the argument: the style kept for it becomes the `values` of the extras, written
+ *   the same way; none of them: no style is kept for the face.
  *
  * A change is told on [uri]. Used on the bridge's options thread.
  */
@@ -51,6 +59,10 @@ class FacesClient(private val context: Context) {
     /** The faces' settings last read, and those of the reading before, as the blobs the phone asks for by their hash. */
     private var schemas = emptyMap<String, ByteArray>()
     private var schemasBefore = emptyMap<String, ByteArray>()
+
+    /** The styles the launcher keeps for its faces as last read, and as read before that: the blobs the phone asks for by their hash. */
+    private var kept = emptyMap<String, ByteArray>()
+    private var keptBefore = emptyMap<String, ByteArray>()
 
     /** The icons the settings last read named, and the pictures of options not applied drawn last: asked of the launcher as the faces' pictures are. */
     private var icons = emptySet<String>()
@@ -105,11 +117,11 @@ class FacesClient(private val context: Context) {
     fun names(hash: String) = hash in pictures || hash in picturesBefore
 
     /**
-     * What the phone asks for by its [hash]: a face's settings, or a picture the launcher named – a face's, an
+     * What the phone asks for by its [hash]: a face's settings, the styles kept for the faces, or a picture the launcher named – a face's, an
      * option's icon, an option not applied – and has now; a picture is what its name says or it isn't given.
      */
     fun blob(hash: String): ByteArray? {
-        (schemas[hash] ?: schemasBefore[hash])?.let { return it }
+        (schemas[hash] ?: schemasBefore[hash] ?: kept[hash] ?: keptBefore[hash])?.let { return it }
         if (!names(hash) && hash !in icons && hash !in previews) return null
         return try {
             context.contentResolver.call(uri, "picture", hash, null)?.getByteArray("bytes")?.takeIf { it.size <= BlobLimits.MAX && BlobAssembler.hash(it) == hash }
@@ -212,6 +224,60 @@ class FacesClient(private val context: Context) {
             Log.w(TAG, "Face not drawn: ${e.javaClass.simpleName}")
             null
         }
+    }
+
+    /**
+     * The styles the launcher keeps for its faces as the phone gets them, for a backup of the watch: the hash of the
+     * blob that holds them all. Null when the launcher doesn't answer – and when the link can't carry every one of
+     * them whole: a backup then says nothing of styles, rather than less than there is (restored, it would take away
+     * what it didn't hold).
+     */
+    fun keptStyles(): String? = try {
+        context.contentResolver.call(uri, "kept_styles", null, null)?.takeIf { it.containsKey("styles") }?.let { bundle ->
+            val styles = BundleCompat.getParcelableArrayList(bundle, "styles", Bundle::class.java).orEmpty().map { style ->
+                KeptStyle(
+                    id = style.getString("id").orEmpty(),
+                    values = BundleCompat.getParcelableArrayList(style, "values", Bundle::class.java).orEmpty().map { KeptValue(it.getString("setting").orEmpty(), it.getString("value").orEmpty()) },
+                )
+            }
+            val set = if (styles.size > FaceLimits.FACES || styles.distinctBy { it.id }.size != styles.size || styles.any { !it.carried }) null else KeptStyleSet(styles).encode()
+            if (set == null || set.size > BlobLimits.MAX) {
+                // How many, never which
+                Log.w(TAG, "Kept styles not told: more than the link carries (${styles.size})")
+                return@let null
+            }
+            BlobAssembler.hash(set).also { hash ->
+                if (hash !in kept) {
+                    keptBefore = kept
+                    kept = mapOf(hash to set)
+                }
+            }
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "Kept styles not read: ${e.javaClass.simpleName}")
+        null
+    }
+
+    /** The phone's style for a face, as a backup has it, to the launcher: kept whole, and only one the link carries whole. */
+    fun setKeptStyle(id: String, values: List<KeptValue>) {
+        if (!KeptStyle(id, values).carried) return
+        call(
+            "set_kept_style",
+            id,
+            Bundle().apply {
+                putParcelableArrayList(
+                    "values",
+                    ArrayList(
+                        values.map { value ->
+                            Bundle().apply {
+                                putString("setting", value.setting)
+                                putString("value", value.value)
+                            }
+                        },
+                    ),
+                )
+            },
+        )
     }
 
     private fun bundles(values: List<StyleValue>) = ArrayList(

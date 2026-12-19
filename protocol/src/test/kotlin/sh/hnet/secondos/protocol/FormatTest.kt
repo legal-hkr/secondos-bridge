@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoNumber
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +34,11 @@ import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.IconRequest
+import sh.hnet.secondos.protocol.wire.KeptStyle
+import sh.hnet.secondos.protocol.wire.KeptStyleSet
+import sh.hnet.secondos.protocol.wire.KeptStyles
+import sh.hnet.secondos.protocol.wire.KeptStylesRequest
+import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.MediaAction
 import sh.hnet.secondos.protocol.wire.MediaCommand
 import sh.hnet.secondos.protocol.wire.MediaPlayback
@@ -56,6 +62,7 @@ import sh.hnet.secondos.protocol.wire.ServiceVersion
 import sh.hnet.secondos.protocol.wire.SetFace
 import sh.hnet.secondos.protocol.wire.SetFaceStyle
 import sh.hnet.secondos.protocol.wire.SetFaceVisible
+import sh.hnet.secondos.protocol.wire.SetKeptStyle
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.StyleKind
 import sh.hnet.secondos.protocol.wire.StyleOption
@@ -257,6 +264,51 @@ class FormatTest {
         assertEquals("0a0161" + "1007" + "1a026162", hex(FacePreview("a", token = 7, pictureHash = "ab")))
         // The messages' numbers in the service: never others
         assertEquals(listOf(4, 5, 6, 7, 8), listOf(FaceStyleRequest("a"), style, set, preview, FacePreview("a")).map { Codec.frame(it).type })
+    }
+
+    @Test fun keptStylesGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("0807", hex(KeptStylesRequest(7)))
+        val kept = KeptStyles(hash = "ab", answered = 2, token = 7)
+        assertEquals("0a026162" + "1002" + "1807", hex(kept))
+        assertEquals(kept, Codec.decode(Codec.frame(kept)))
+        // A face's id, then each setting with its value's bytes written out
+        val set = SetKeptStyle("a", listOf(KeptValue("s", "31"), KeptValue("b", "01")))
+        assertEquals("0a0161" + "1207" + "0a0173" + "12023331" + "1207" + "0a0162" + "12023031", hex(set))
+        assertEquals(set, Codec.decode(Codec.frame(set)))
+        // No values: the watch keeps no style for the face
+        assertEquals("0a0161", hex(SetKeptStyle("a")))
+        assertEquals(listOf(9, 10, 11), listOf(KeptStylesRequest(7), kept, set).map { Codec.frame(it).type })
+    }
+
+    @Test fun keptStylesTravelAsABlob() {
+        val styles = KeptStyleSet(listOf(KeptStyle("a", listOf(KeptValue("s", "31"), KeptValue("empty", ""))), KeptStyle("b")))
+        assertEquals(styles, KeptStyleSet.decode(styles.encode()))
+        assertEquals("0a0c" + "0a0161" + "1207" + "0a0173" + "12023331", KeptStyleSet(listOf(KeptStyle("a", listOf(KeptValue("s", "31"))))).encode().toHex())
+        assertNull(KeptStyleSet.decode(byteArrayOf(0x0a, 0x7f)))
+    }
+
+    @Test fun aKeptStyleIsCarriedWholeOrNotAtAll() {
+        fun style(vararg values: KeptValue) = KeptStyle("a", values.toList())
+        assertTrue(style().carried)
+        assertTrue(style(KeptValue("s", "31"), KeptValue("empty", ""), KeptValue("long", "ab".repeat(1024))).carried)
+        // No face's id, a setting without a name, the same setting twice
+        assertFalse(KeptStyle("", listOf(KeptValue("s", "31"))).carried)
+        assertFalse(KeptStyle("x".repeat(201)).carried)
+        assertFalse(style(KeptValue("", "31")).carried)
+        assertFalse(style(KeptValue("s", "31"), KeptValue("s", "32")).carried)
+        // Not bytes written out: half a byte, upper case, another letter; more than an option's id may be
+        assertFalse(style(KeptValue("s", "3")).carried)
+        assertFalse(style(KeptValue("s", "AB")).carried)
+        assertFalse(style(KeptValue("s", "zz")).carried)
+        assertFalse(style(KeptValue("s", "ab".repeat(1025))).carried)
+        // More values than a face holds, and more of them together than a frame takes
+        assertFalse(KeptStyle("a", List(65) { KeptValue("s$it", "31") }).carried)
+        assertFalse(KeptStyle("a", List(30) { KeptValue("s$it", "ab".repeat(1024)) }).carried)
+        // What is carried fits a frame
+        val largest = SetKeptStyle("x".repeat(200), List(23) { KeptValue("s$it", "ab".repeat(1024)) })
+        assertTrue(KeptStyle(largest.id, largest.values).carried)
+        assertTrue(Codec.frame(largest).body.size < 60_000)
     }
 
     @Test fun aFacesSettingsTravelAsABlob() {

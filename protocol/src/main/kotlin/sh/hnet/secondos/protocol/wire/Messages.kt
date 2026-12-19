@@ -36,8 +36,11 @@ enum class Service(val id: Int, val version: Int) {
     NOTIFICATIONS(5, 1),
     MEDIA(6, 1),
     BLOBS(7, 1),
-    /** 2: editing the face on the watch ([FaceStyleRequest] and what follows it). */
-    FACES(8, 2),
+    /**
+     * 2: editing the face on the watch ([FaceStyleRequest] and what follows it). 3: the styles the watch keeps for
+     * its faces, for a backup of the watch ([KeptStylesRequest] and what follows it).
+     */
+    FACES(8, 3),
 }
 
 // ---- Core (service 0) ----
@@ -733,6 +736,78 @@ data class StyleValue(
     @ProtoNumber(5) val double: Double? = null,
 )
 
+/**
+ * The phone asks for the styles the watch keeps for its faces – of every face a person has changed, not only the one
+ * on the watch –, for a backup of the watch (faces SPEC §8). [token] comes back in the [KeptStyles] that answer it.
+ */
+@Serializable
+data class KeptStylesRequest(@ProtoNumber(1) val token: Int = 0) : Message
+
+/**
+ * The styles the watch keeps for its faces, as a blob to ask for by its [hash] (a [KeptStyleSet]: together they may
+ * be more than a frame holds); none when the watch can't say them now, or not all of them as the link carries them –
+ * a backup then says nothing of styles, rather than less than there is. Sent for a [KeptStylesRequest] and after
+ * every [SetKeptStyle].
+ */
+@Serializable
+data class KeptStyles(
+    @ProtoNumber(1) val hash: String? = null,
+    /** How many [SetKeptStyle] of this session the watch has taken: the phone counts what it sent, as with [FaceStyle.answered]. */
+    @ProtoNumber(2) val answered: Int = 0,
+    /** The last [KeptStylesRequest.token] of this session. */
+    @ProtoNumber(3) val token: Int = 0,
+) : Message
+
+/**
+ * The phone gives the style the watch keeps for a face, as a restored backup has it: the face on the watch takes it
+ * at once, any other when it is next chosen. Without [values] the watch keeps none for the face: its own choices
+ * again. Answered with a [KeptStyles].
+ */
+@Serializable
+data class SetKeptStyle(@ProtoNumber(1) val id: String, @ProtoNumber(2) val values: List<KeptValue> = emptyList()) : Message
+
+/** One setting's value as a face holds it: its bytes in hexadecimal, lower case. What they mean only the face's own settings say. */
+@Serializable
+data class KeptValue(@ProtoNumber(1) val setting: String, @ProtoNumber(2) val value: String = "")
+
+/** The style a watch keeps for the face [id]: every setting the face has given a value, whether a person can change it or not. */
+@Serializable
+data class KeptStyle(@ProtoNumber(1) val id: String, @ProtoNumber(2) val values: List<KeptValue> = emptyList()) {
+    /**
+     * Whether the link carries this style whole, as a [SetKeptStyle] within a frame: a face's id, each setting once,
+     * values that are bytes written out, no more of them than [FaceLimits] allows. A style that isn't is never sent
+     * in part – a face would come back with some of its settings and the others gone.
+     */
+    val carried: Boolean
+        get() = id.isNotEmpty() && id.length <= FaceLimits.TEXT &&
+            values.size <= FaceLimits.KEPT_VALUES &&
+            values.all { it.setting.isNotEmpty() && it.setting.length <= FaceLimits.TEXT && it.value.length <= FaceLimits.KEPT_VALUE && KEPT_HEX.matches(it.value) } &&
+            values.distinctBy { it.setting }.size == values.size &&
+            values.sumOf { it.setting.encodeToByteArray().size + it.value.length } <= FaceLimits.KEPT_BYTES
+}
+
+/** Bytes written out: pairs of hexadecimal digits, lower case; none is no bytes. */
+private val KEPT_HEX = Regex("([0-9a-f]{2})*")
+
+/** The styles a watch keeps for its faces, sent as a blob named by its hash ([KeptStyles.hash]). */
+@Serializable
+data class KeptStyleSet(@ProtoNumber(1) val styles: List<KeptStyle> = emptyList()) {
+    fun encode(): ByteArray = Codec.protoBuf.encodeToByteArray(serializer(), this)
+
+    companion object {
+        /** The styles in [bytes], or null for anything that isn't a set of them. */
+        fun decode(bytes: ByteArray): KeptStyleSet? = try {
+            Codec.protoBuf.decodeFromByteArray(serializer(), bytes)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: IndexOutOfBoundsException) {
+            null
+        }
+    }
+}
+
 /** A face's settings, sent as a blob named by its hash ([FaceStyle.schemaHash]): asked for once, not with every value. */
 @Serializable
 data class FaceSchema(@ProtoNumber(1) val settings: List<StyleSetting> = emptyList()) {
@@ -788,6 +863,15 @@ object FaceLimits {
     /** A face's settings, and the options of one: more than any face has, and the values of all stay inside a frame. */
     const val SETTINGS = 32
     const val OPTIONS = 64
+
+    /**
+     * A kept style ([KeptStyle]): the values a face may hold – also those no person changes, hence more than
+     * [SETTINGS] –, a value's bytes written out (the faces' library lets an option's id be 1024 bytes), and all of a
+     * face's ids and values together, so that its style stays inside a frame.
+     */
+    const val KEPT_VALUES = 64
+    const val KEPT_VALUE = 2048
+    const val KEPT_BYTES = 48 * 1024
 }
 
 /**
@@ -847,6 +931,9 @@ object Codec {
         entry<SetFaceStyle>(Service.FACES, 6),
         entry<FacePreviewRequest>(Service.FACES, 7),
         entry<FacePreview>(Service.FACES, 8),
+        entry<KeptStylesRequest>(Service.FACES, 9),
+        entry<KeptStyles>(Service.FACES, 10),
+        entry<SetKeptStyle>(Service.FACES, 11),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -50,7 +52,11 @@ class Bridge(internal val context: Context) {
     private val lock = Any()
     val store = PhoneStore(context)
     val keys = KeyVault(context)
-    val launcherOptions = LauncherOptionsClient(context)
+    /** The watch's options, where they are kept: Settings' and the launcher's (LOGIKA-5). */
+    val optionSources = listOf(OptionsClient(context, "sh.hnet.watch.settings.options"), OptionsClient(context, "sh.hnet.watch.launcher.options"))
+
+    /** Where the options are read when one changes: the apps answer in their own time, not on the main thread. */
+    val optionsHandler = Handler(HandlerThread("options").apply { start() }.looper)
     val blobs = PhoneBlobs(context)
     val notifications = PhoneNotifications(context, store, blobs)
     val dnd = WatchDnd(context, store)

@@ -10,9 +10,8 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -76,6 +75,16 @@ private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, 
 /** How often the watch asks for the time while connected (LOGIKA-1 §6). */
 private const val TIME_INTERVAL_MS = 6 * 60 * 60_000L
 
+/** How long the options wait after a change before they are read: several settings change together. */
+private const val OPTIONS_SETTLE_MS = 150L
+
+/** How many times, and how far apart, the watch's apps are asked what tells of a changed option. */
+private const val FOLLOW_ATTEMPTS = 5
+private const val FOLLOW_RETRY_MS = 30_000L
+
+/** The options the bridge keeps itself: an app's option under one of these keys isn't passed on. */
+private val OWN_OPTIONS = setOf(OptionKeys.FROM_PHONE_NOTIFICATIONS, OptionKeys.FROM_PHONE_MEDIA, OptionKeys.FROM_PHONE_TIME, OptionKeys.FROM_PHONE_HEALTH)
+
 /** How long a Forget waits for the phone to close the channel. */
 private const val FORGET_DELIVERY_MS = 3_000L
 
@@ -91,6 +100,17 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private var secure: SecureChannel? = null
     private var receivers = emptyList<BroadcastReceiver>()
     private var observer: ContentObserver? = null
+
+    /** Android's broadcasts that tell of a changed option ([followOptions]). */
+    private var optionReceiver: BroadcastReceiver? = null
+
+    // The options thread only (Bridge.optionsHandler):
+    /** Which of the watch's apps has each option, from the options last read. */
+    private var optionOwners = emptyMap<String, OptionsClient>()
+
+    /** The options the phone last got: the same again isn't sent. */
+    private var sentOptions: List<OptionValue>? = null
+    private val optionsChanged = Runnable { sendOptions(force = false) }
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     /** The time request in flight: its nonce and when it left (elapsed real time). */
@@ -243,7 +263,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** What runs while the session is up: the first state, the time, the watch's own events. */
     private fun start() {
         send(watchDeviceState())
-        send(optionsState())
+        pushOptions(force = true)
         send(timeStatus())
         askTime()
         register()
@@ -275,7 +295,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     Intent.ACTION_TIMEZONE_CHANGED -> send(timeStatus())
                     BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED -> {
                         send(watchDeviceState())
-                        send(optionsState())
+                        pushOptions()
                     }
                 }
             }
@@ -287,8 +307,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         }
         ContextCompat.registerReceiver(context, events, filter, ContextCompat.RECEIVER_EXPORTED)
         receivers = listOf(events)
-        // The launcher's options changed (on the watch or by us): the phone gets the new state
-        observer = bridge.launcherOptions.observe(Handler(Looper.getMainLooper())) { send(optionsState()) }
+        // The apps are asked what to follow off this lock: they may take a moment to start
+        onOptions { followOptions(FOLLOW_ATTEMPTS) }
     }
 
     /** Handles one frame; false ends the session. */
@@ -360,7 +380,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private fun timeStatus() = WatchTimeStatus(zoneFromPhone = bridge.store.timeFromPhone && bridge.store.zoneFromPhone, zoneId = TimeZone.getDefault().id)
 
     fun onFlagsChanged() {
-        send(optionsState())
+        pushOptions()
         send(timeStatus())
         askTime()
     }
@@ -384,42 +404,114 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         }
     }
 
-    private fun watchName(): String? = adapter?.let { WatchPlatform.name(it) }
+    /**
+     * The watch's name: Android's device name, which Settings' "Nazwa zegarka" sets and the options give – one name
+     * everywhere (review: Bluetooth's, set a moment later or not at all while Bluetooth is off, made the phone's
+     * record flip between the two); Bluetooth's for a watch never named.
+     */
+    private fun watchName(): String? =
+        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotEmpty() } ?: adapter?.let { WatchPlatform.name(it) }
 
-    // ---- Options (LOGIKA-2 §8) ----
+    // ---- Options (LOGIKA-2 §8, LOGIKA-5) ----
+    // All of it on the bridge's options thread, one thing after another: the watch's apps answer in their own time
+    // (Settings may have to start), which must hold up neither the link's reader nor the main thread, and the
+    // session's states leave in the order they were read (review).
 
-    private fun optionsState(): OptionsState {
-        val launcher = bridge.launcherOptions.get()
-        val options = buildList {
-            add(OptionValue(OptionKeys.ALWAYS_ON, boolValue = false, available = false))
-            launcher[OptionKeys.WRIST_RAISE]?.let { add(OptionValue(OptionKeys.WRIST_RAISE, boolValue = it)) }
-            // From the launcher's options page (launcher LOGIKA §24); absent with an older launcher, so the phone hides the row
-            launcher[OptionKeys.TAP_TO_WAKE]?.let { add(OptionValue(OptionKeys.TAP_TO_WAKE, boolValue = it)) }
-            launcher[OptionKeys.MEDIA_AUTO_SHOW]?.let { add(OptionValue(OptionKeys.MEDIA_AUTO_SHOW, boolValue = it)) }
-            watchName()?.let { add(OptionValue(OptionKeys.WATCH_NAME, stringValue = it)) }
-            add(OptionValue(OptionKeys.FROM_PHONE_TIME, boolValue = bridge.store.timeFromPhone, writable = false))
-            add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = bridge.store.notificationsFromPhone, writable = false))
-            add(OptionValue(OptionKeys.FROM_PHONE_MEDIA, boolValue = bridge.store.mediaFromPhone, writable = false))
-            add(OptionValue(OptionKeys.FROM_PHONE_HEALTH, boolValue = false, available = false, writable = false))
-        }
-        return OptionsState(revisions.incrementAndGet(), options)
+    /** [work] on the options thread, unless the session closes first. */
+    private fun onOptions(delay: Long = 0, work: Runnable) {
+        bridge.optionsHandler.postAtTime(work, this, SystemClock.uptimeMillis() + delay)
     }
 
-    private fun setOption(option: SetOption) {
-        when (option.key) {
-            OptionKeys.WRIST_RAISE -> option.boolValue?.let { bridge.launcherOptions.set(OptionKeys.WRIST_RAISE, it) }
-            OptionKeys.TAP_TO_WAKE -> option.boolValue?.let { bridge.launcherOptions.set(OptionKeys.TAP_TO_WAKE, it) }
-            OptionKeys.MEDIA_AUTO_SHOW -> option.boolValue?.let { bridge.launcherOptions.set(OptionKeys.MEDIA_AUTO_SHOW, it) }
-            OptionKeys.WATCH_NAME -> option.stringValue?.trim()?.take(NAME_LIMIT)?.takeIf { it.isNotEmpty() }?.let { name ->
-                // Both names, as Settings' "Nazwa zegarka" sets them: Android's device name (what About shows) and
-                // Bluetooth's (owner's test, 17 Dec 2026: only Bluetooth's changed, About kept the old one)
-                android.provider.Settings.Global.putString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME, name)
-                adapter?.let { WatchPlatform.setName(it, name) }
-            }
-            else -> Unit
+    /** The options to the phone; [force]: also when they are as the phone has them (what it asked for was refused). */
+    private fun pushOptions(force: Boolean = false) = onOptions { sendOptions(force) }
+
+    private fun sendOptions(force: Boolean) {
+        val options = readOptions()
+        // The uptime is another number each time: a state for it alone would follow every change of the screen's
+        // brightness setting, which moves with the light (review)
+        val told = options.filter { it.key != OptionKeys.ABOUT_UPTIME }
+        if (!force && told == sentOptions) return
+        sentOptions = told
+        try {
+            send(OptionsState(revisions.incrementAndGet(), options))
+        } catch (e: IllegalArgumentException) {
+            // More than a frame holds: nothing the watch's own apps give comes near it
+            Log.w(TAG, "Options not sent: too large")
         }
-        // The new state, whatever happened (a refused change shows the value unchanged)
-        send(optionsState())
+    }
+
+    /** Asks the watch's apps for their options. */
+    private fun readOptions(): List<OptionValue> {
+        val owners = HashMap<String, OptionsClient>()
+        val options = buildList {
+            // The apps' own, as they give them; a key two of them claim is the first one's
+            bridge.optionSources.forEach { source ->
+                source.get().forEach { option -> if (option.key !in OWN_OPTIONS && owners.putIfAbsent(option.key, source) == null) add(option) }
+            }
+            // The bridge's own: what the watch takes from the phone (Settings' "Telefon")
+            add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = bridge.store.notificationsFromPhone))
+            add(OptionValue(OptionKeys.FROM_PHONE_MEDIA, boolValue = bridge.store.mediaFromPhone))
+            add(OptionValue(OptionKeys.FROM_PHONE_TIME, boolValue = bridge.store.timeFromPhone))
+            add(OptionValue(OptionKeys.FROM_PHONE_HEALTH, boolValue = false, available = false, writable = false))
+        }
+        optionOwners = owners
+        return options
+    }
+
+    /** The phone changes an option: to whose it is, then the state as it is now – the changed one, or the old one for a change that wasn't taken. */
+    private fun setOption(option: SetOption) = onOptions {
+        when (option.key) {
+            // As Settings' switches set them (owner, D80: from the phone too)
+            OptionKeys.FROM_PHONE_NOTIFICATIONS -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_NOTIFICATIONS, it) }
+            OptionKeys.FROM_PHONE_MEDIA -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_MEDIA, it) }
+            OptionKeys.FROM_PHONE_TIME -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_TIME, it) }
+            OptionKeys.FROM_PHONE_HEALTH -> Unit
+            else -> optionOwners[option.key]?.set(option)
+        }
+        sendOptions(force = true)
+    }
+
+    /**
+     * An option changed on the watch: the phone gets the new state. What tells of a change is the apps' to say
+     * ([OptionsClient.watch]); several at once – brightness and its mode – make one state. An app that doesn't
+     * answer now (Settings starting again) is asked a few more times: without it nothing of its options would be
+     * followed for the whole session, which lasts days (review).
+     */
+    private fun followOptions(attemptsLeft: Int) {
+        val handler = bridge.optionsHandler
+        val watched = bridge.optionSources.map { it.watch() }
+        fun soon() {
+            handler.removeCallbacks(optionsChanged)
+            onOptions(OPTIONS_SETTLE_MS, optionsChanged)
+        }
+        val contents = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) = soon()
+        }
+        val broadcasts = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) = soon()
+        }
+        synchronized(this) {
+            if (closed) return
+            unfollowOptions()
+            val known = watched.filterNotNull()
+            known.flatMap { it.uris }.distinct().forEach { context.contentResolver.registerContentObserver(it, false, contents) }
+            observer = contents
+            val actions = known.flatMap { it.actions }.distinct()
+            if (actions.isNotEmpty()) {
+                // Android's own broadcasts
+                ContextCompat.registerReceiver(context, broadcasts, IntentFilter().apply { actions.forEach(::addAction) }, null, handler, ContextCompat.RECEIVER_EXPORTED)
+                optionReceiver = broadcasts
+            }
+        }
+        if (watched.any { it == null } && attemptsLeft > 1) onOptions(FOLLOW_RETRY_MS) { followOptions(attemptsLeft - 1) }
+    }
+
+    /** Under the session's lock. */
+    private fun unfollowOptions() {
+        observer?.let { context.contentResolver.unregisterContentObserver(it) }
+        observer = null
+        optionReceiver?.let { context.unregisterReceiver(it) }
+        optionReceiver = null
     }
 
     // ---- Sending, closing ----
@@ -463,8 +555,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             }
         }
         receivers = emptyList()
-        observer?.let { context.contentResolver.unregisterContentObserver(it) }
-        observer = null
+        unfollowOptions()
+        // What of the options still waited to run
+        bridge.optionsHandler.removeCallbacksAndMessages(this)
         secure?.close() ?: socket.close()
     }
 
@@ -483,6 +576,5 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private companion object {
         const val TAG = "WatchSession"
         const val HANDSHAKE_TIMEOUT_MS = 30_000L
-        const val NAME_LIMIT = 30
     }
 }

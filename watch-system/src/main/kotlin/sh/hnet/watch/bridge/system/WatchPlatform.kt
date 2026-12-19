@@ -51,8 +51,6 @@ object WatchPlatform {
     /** The watch's Bluetooth name, its name everywhere (Settings' "Nazwa zegarka"); `BLUETOOTH` / `BLUETOOTH_ADMIN` on Android 11. */
     fun name(adapter: BluetoothAdapter): String? = adapter.name
 
-    fun setName(adapter: BluetoothAdapter, name: String): Boolean = adapter.setName(name)
-
     /** Removes the bond with a device (a system API, `BLUETOOTH_ADMIN`). */
     fun removeBond(device: BluetoothDevice): Boolean = device.removeBond()
 

@@ -30,6 +30,8 @@ import sh.hnet.secondos.protocol.link.StreamFrameChannel
 import sh.hnet.secondos.protocol.wire.ActionResult
 import sh.hnet.secondos.protocol.wire.Agreement
 import sh.hnet.secondos.protocol.wire.BlobChunk
+import sh.hnet.secondos.protocol.wire.BlobRequest
+import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.MediaState
 import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
@@ -82,6 +84,9 @@ private const val OPTIONS_SETTLE_MS = 150L
 private const val FOLLOW_ATTEMPTS = 5
 private const val FOLLOW_RETRY_MS = 30_000L
 
+/** A blob's name: a SHA-256 in hexadecimal. */
+private val HASH = Regex("[0-9a-f]{64}")
+
 /** The options the bridge keeps itself: an app's option under one of these keys isn't passed on. */
 private val OWN_OPTIONS = setOf(OptionKeys.FROM_PHONE_NOTIFICATIONS, OptionKeys.FROM_PHONE_MEDIA, OptionKeys.FROM_PHONE_TIME, OptionKeys.FROM_PHONE_HEALTH)
 
@@ -130,6 +135,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** And the media service (it names app icons as the notifications do, so only with them). */
     private var media = false
     private var blobs = false
+
+    /** The phone may ask for what the options name – their lists of choices and pictures – whatever else was agreed. */
+    private var optionBlobs = false
 
     /** What the notifications send: written by a coroutine of the session, so their callers (the main thread too) never wait for the link. */
     private val outbox = Channel<Message>(Channel.UNLIMITED)
@@ -184,6 +192,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     notifications = agreement.has(Service.NOTIFICATIONS)
                     // Pictures come as blobs: covers – no media without them –, and those of notifications
                     blobs = notifications && agreement.has(Service.BLOBS)
+                    optionBlobs = agreement.has(Service.BLOBS)
                     media = blobs && agreement.has(Service.MEDIA)
                 }
             }
@@ -341,6 +350,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is DndState -> bridge.dnd.sync.onRemote(message)
             is MediaState -> bridge.media.onState(message)
             is BlobChunk -> bridge.blobs.onChunk(message)
+            // The phone asks for something of the options: a list of choices, a choice's picture (LOGIKA-5)
+            is BlobRequest -> if (optionBlobs) onOptions { sendBlob(message.hash) }
             else -> Unit
         }
         return true
@@ -437,6 +448,22 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         } catch (e: IllegalArgumentException) {
             // More than a frame holds: nothing the watch's own apps give comes near it
             Log.w(TAG, "Options not sent: too large")
+        }
+    }
+
+    /**
+     * What the phone asked for by its hash, from whichever of the watch's apps has it, in pieces; or the word that
+     * the watch has no such thing (an empty piece), so the phone doesn't wait.
+     */
+    private fun sendBlob(hash: String) {
+        // Not a hash at all: nothing to answer, and nothing of the phone's to send back (review: an echo as long as a frame broke the bridge)
+        if (!HASH.matches(hash)) return
+        val data = bridge.optionSources.firstNotNullOfOrNull { it.blob(hash) }
+        try {
+            if (data == null) send(BlobChunk(hash)) else BlobAssembler.split(hash, data).forEach { send(it) }
+        } catch (e: IllegalArgumentException) {
+            // More than a frame holds: a piece is far smaller
+            Log.w(TAG, "Blob not sent: too large")
         }
     }
 

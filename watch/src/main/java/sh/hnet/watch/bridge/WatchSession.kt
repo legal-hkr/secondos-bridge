@@ -38,6 +38,7 @@ import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.DeviceState
 import sh.hnet.secondos.protocol.wire.DndState
 import sh.hnet.secondos.protocol.wire.Forget
+import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
@@ -56,6 +57,8 @@ import sh.hnet.secondos.protocol.wire.Ping
 import sh.hnet.secondos.protocol.wire.Pong
 import sh.hnet.secondos.protocol.wire.QuickReplies
 import sh.hnet.secondos.protocol.wire.Service
+import sh.hnet.secondos.protocol.wire.SetFace
+import sh.hnet.secondos.protocol.wire.SetFaceVisible
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.TimeChanged
 import sh.hnet.secondos.protocol.wire.TimeRequest
@@ -72,7 +75,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 
 /** The services the watch speaks (LOGIKA-2 §5, LOGIKA-3 §3). */
-private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS)
+private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS, Service.FACES)
 
 /** How often the watch asks for the time while connected (LOGIKA-1 §6). */
 private const val TIME_INTERVAL_MS = 6 * 60 * 60_000L
@@ -83,6 +86,10 @@ private const val OPTIONS_SETTLE_MS = 150L
 /** How many times, and how far apart, the watch's apps are asked what tells of a changed option. */
 private const val FOLLOW_ATTEMPTS = 5
 private const val FOLLOW_RETRY_MS = 30_000L
+
+/** How many times, and how far apart, the launcher is asked for a face's picture it named but doesn't have yet. */
+private const val BLOB_ATTEMPTS = 3
+private const val BLOB_RETRY_MS = 3000L
 
 /** A blob's name: a SHA-256 in hexadecimal. */
 private val HASH = Regex("[0-9a-f]{64}")
@@ -116,6 +123,14 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The options the phone last got: the same again isn't sent. */
     private var sentOptions: List<OptionValue>? = null
     private val optionsChanged = Runnable { sendOptions(force = false) }
+
+    /** The faces the phone last got: the same again aren't sent. */
+    private var sentFaces: FacesState? = null
+
+    /** How many of the phone's choices among the faces this session took to the launcher ([FacesState.answered]). */
+    private var facesAnswered = 0
+    private val facesChanged = Runnable { sendFaces(force = false) }
+    private var facesObserver: ContentObserver? = null
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     /** The time request in flight: its nonce and when it left (elapsed real time). */
@@ -136,8 +151,11 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private var media = false
     private var blobs = false
 
-    /** The phone may ask for what the options name – their lists of choices and pictures – whatever else was agreed. */
+    /** The phone may ask for what the options and the faces name – lists of choices, pictures – whatever else was agreed. */
     private var optionBlobs = false
+
+    /** The phone speaks the faces service. */
+    private var faces = false
 
     /** What the notifications send: written by a coroutine of the session, so their callers (the main thread too) never wait for the link. */
     private val outbox = Channel<Message>(Channel.UNLIMITED)
@@ -193,6 +211,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     // Pictures come as blobs: covers – no media without them –, and those of notifications
                     blobs = notifications && agreement.has(Service.BLOBS)
                     optionBlobs = agreement.has(Service.BLOBS)
+                    faces = agreement.has(Service.FACES)
                     media = blobs && agreement.has(Service.MEDIA)
                 }
             }
@@ -273,6 +292,11 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private fun start() {
         send(watchDeviceState())
         pushOptions(force = true)
+        if (faces) onOptions {
+            // Followed first, read after: a change between the two isn't missed (review)
+            followFaces()
+            sendFaces(force = true)
+        }
         send(timeStatus())
         askTime()
         register()
@@ -341,6 +365,18 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is TimeResponse -> onTime(message)
             is TimeChanged -> askTime()
             is SetOption -> setOption(message)
+            // The phone's choices among the faces: to the launcher, then the faces as they are now – changed, or as
+            // they were for a choice that wasn't taken; a face that starts tells of itself as it goes
+            is SetFace -> if (faces) onOptions {
+                bridge.faces.set(message.id)
+                facesAnswered++
+                sendFaces(force = true)
+            }
+            is SetFaceVisible -> if (faces) onOptions {
+                bridge.faces.setVisible(message.id, message.visible)
+                facesAnswered++
+                sendFaces(force = true)
+            }
             is NotificationSet -> bridge.notifications.onSet(message.keys)
             is NotificationPosted -> bridge.notifications.onPosted(message.notification, message.silent)
             is NotificationRemoved -> bridge.notifications.onRemoved(message.key)
@@ -350,7 +386,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is DndState -> bridge.dnd.sync.onRemote(message)
             is MediaState -> bridge.media.onState(message)
             is BlobChunk -> bridge.blobs.onChunk(message)
-            // The phone asks for something of the options: a list of choices, a choice's picture (LOGIKA-5)
+            // The phone asks for something of the options or the faces: a list of choices, a picture (LOGIKA-5)
             is BlobRequest -> if (optionBlobs) onOptions { sendBlob(message.hash) }
             else -> Unit
         }
@@ -455,15 +491,37 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
      * What the phone asked for by its hash, from whichever of the watch's apps has it, in pieces; or the word that
      * the watch has no such thing (an empty piece), so the phone doesn't wait.
      */
-    private fun sendBlob(hash: String) {
+    private fun sendBlob(hash: String, attemptsLeft: Int = BLOB_ATTEMPTS) {
         // Not a hash at all: nothing to answer, and nothing of the phone's to send back (review: an echo as long as a frame broke the bridge)
         if (!HASH.matches(hash)) return
-        val data = bridge.optionSources.firstNotNullOfOrNull { it.blob(hash) }
+        val data = bridge.optionSources.firstNotNullOfOrNull { it.blob(hash) } ?: bridge.faces.blob(hash)
+        // A face's picture that the launcher named and can't give this moment – it has just started again, the face
+        // hasn't drawn yet: asked again before the phone is told there is none, for the phone asks once (review)
+        if (data == null && attemptsLeft > 1 && bridge.faces.names(hash)) {
+            onOptions(BLOB_RETRY_MS) { sendBlob(hash, attemptsLeft - 1) }
+            return
+        }
         try {
             if (data == null) send(BlobChunk(hash)) else BlobAssembler.split(hash, data).forEach { send(it) }
         } catch (e: IllegalArgumentException) {
             // More than a frame holds: a piece is far smaller
             Log.w(TAG, "Blob not sent: too large")
+        }
+    }
+
+    /** The faces to the phone (LOGIKA-5 §8); [force]: also when they are as the phone has them (what it asked for wasn't taken). */
+    private fun sendFaces(force: Boolean) {
+        // Nothing to say yet (the watch not unlocked since it started): the launcher tells when there is
+        val state = (bridge.faces.get() ?: return).copy(answered = facesAnswered)
+        if (!force && state == sentFaces) return
+        sentFaces = state
+        try {
+            send(state)
+            // How many, never which: the faces are the user's
+            Log.i(TAG, "Faces sent: ${state.faces.size}")
+        } catch (e: IllegalArgumentException) {
+            // More than a frame holds: the faces of a watch come nowhere near it
+            Log.w(TAG, "Faces not sent: too large")
         }
     }
 
@@ -535,6 +593,30 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         if (watched.any { it == null } && attemptsLeft > 1) onOptions(FOLLOW_RETRY_MS) { followOptions(attemptsLeft - 1) }
     }
 
+    /**
+     * A change of the faces is told on one address, the launcher's; several at once – a face starting – make one
+     * state. A launcher without the faces (an older one in the image) leaves the watch without faces to tell of:
+     * following an address nobody has is refused by Android, and must not end the bridge (review).
+     */
+    private fun followFaces() {
+        val handler = bridge.optionsHandler
+        val changed = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                handler.removeCallbacks(facesChanged)
+                onOptions(OPTIONS_SETTLE_MS, facesChanged)
+            }
+        }
+        synchronized(this) {
+            if (closed) return
+            try {
+                context.contentResolver.registerContentObserver(bridge.faces.uri, false, changed)
+                facesObserver = changed
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Faces not followed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     /** Under the session's lock. */
     private fun unfollowOptions() {
         observer?.let { context.contentResolver.unregisterContentObserver(it) }
@@ -585,6 +667,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         }
         receivers = emptyList()
         unfollowOptions()
+        facesObserver?.let { context.contentResolver.unregisterContentObserver(it) }
+        facesObserver = null
         // What of the options still waited to run
         bridge.optionsHandler.removeCallbacksAndMessages(this)
         secure?.close() ?: socket.close()

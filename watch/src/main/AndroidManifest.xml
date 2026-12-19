@@ -31,6 +31,8 @@
         tools:ignore="ProtectedPermissions" />
     <!-- The launcher's options that the phone sets too -->
     <uses-permission android:name="sh.hnet.watch.permission.OPTIONS" />
+    <!-- The watch's faces, kept by the launcher, that the phone chooses among too -->
+    <uses-permission android:name="sh.hnet.watch.permission.FACES" />
     <!-- No Internet. -->
 
     <!-- Persistent: started at boot, restarted by the system. Backup: allowBackup="false" covers Android 11, as Settings. -->

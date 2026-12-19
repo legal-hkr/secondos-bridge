@@ -55,6 +55,9 @@ class Bridge(internal val context: Context) {
     /** The watch's options, where they are kept: Settings' and the launcher's (LOGIKA-5). */
     val optionSources = listOf(OptionsClient(context, "sh.hnet.watch.settings.options"), OptionsClient(context, "sh.hnet.watch.launcher.options"))
 
+    /** The watch's faces, where they are kept: the launcher (LOGIKA-5 §8). */
+    val faces = FacesClient(context)
+
     /** Where the options are read when one changes: the apps answer in their own time, not on the main thread. */
     val optionsHandler = Handler(HandlerThread("options").apply { start() }.looper)
     val blobs = PhoneBlobs(context)

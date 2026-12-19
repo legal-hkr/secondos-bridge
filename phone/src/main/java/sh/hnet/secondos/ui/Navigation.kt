@@ -22,6 +22,9 @@ sealed interface Screen : NavKey {
 
     /** The watch's faces (faces SPEC §5). */
     @Serializable data object Faces : Screen
+
+    /** Editing the face on the watch (faces SPEC §6), by the watch's id for it. */
+    @Serializable data class FaceEdit(val id: String) : Screen
     @Serializable data object WatchSettings : Screen
     @Serializable data class WatchSettingsPage(val page: WatchPage) : Screen
 

@@ -69,6 +69,10 @@ import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.MediaCommand
 import sh.hnet.secondos.protocol.wire.MediaWanted
 import sh.hnet.secondos.protocol.wire.DndState
+import sh.hnet.secondos.protocol.wire.FacePreview
+import sh.hnet.secondos.protocol.wire.FacePreviewRequest
+import sh.hnet.secondos.protocol.wire.FaceStyle
+import sh.hnet.secondos.protocol.wire.FaceStyleRequest
 import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
@@ -84,8 +88,10 @@ import sh.hnet.secondos.protocol.wire.Pong
 import sh.hnet.secondos.protocol.wire.RefusalReason
 import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.SetFace
+import sh.hnet.secondos.protocol.wire.SetFaceStyle
 import sh.hnet.secondos.protocol.wire.SetFaceVisible
 import sh.hnet.secondos.protocol.wire.SetOption
+import sh.hnet.secondos.protocol.wire.StyleValue
 import sh.hnet.secondos.protocol.wire.TimeChanged
 import sh.hnet.secondos.protocol.wire.TimeRequest
 import sh.hnet.secondos.protocol.wire.TimeResponse
@@ -164,6 +170,20 @@ class WatchLink(
 
     private val _faces = MutableStateFlow<WatchFaces?>(null)
 
+    private val _faceStyle = MutableStateFlow<WatchFaceStyle?>(null)
+
+    /** The settings of the face the phone follows ([followFaceStyle]) as the watch last sent them; null until it has. */
+    val faceStyle: StateFlow<WatchFaceStyle?> = _faceStyle.asStateFlow()
+
+    private val _facePreviews = MutableStateFlow<Map<Int, String?>>(emptyMap())
+
+    /**
+     * The pictures of a face with options not applied, by the token [previewFace] gave: the picture's hash, to get
+     * through [pictures], or null for one the watch couldn't draw. The ones answered last.
+     */
+    val facePreviews: StateFlow<Map<Int, String?>> = _facePreviews.asStateFlow()
+    private val previewTokens = AtomicInteger()
+
     private val _facesSpoken = MutableStateFlow<Boolean?>(null)
 
     /**
@@ -174,6 +194,11 @@ class WatchLink(
 
     /** A choice among the faces and the session it was made in: it isn't for another one. */
     private class FaceRequest(val session: Session, val message: Message)
+
+    private val _facesEdited = MutableStateFlow(false)
+
+    /** Whether the watch takes editing of its faces from the phone (a SecondOS from before it speaks of faces without it), as its last session agreed. */
+    val facesEdited: StateFlow<Boolean> = _facesEdited.asStateFlow()
 
     /** The choices among the faces, leaving in the order they were made: one after another, they must not pass each other (review). */
     private val facesOut = Channel<FaceRequest>(Channel.UNLIMITED)
@@ -202,6 +227,7 @@ class WatchLink(
     private fun optionsStale() {
         _optionsReport.update { it.copy(fresh = false) }
         _faces.update { it?.copy(fresh = false) }
+        _faceStyle.update { it?.copy(fresh = false) }
     }
 
     /** Which report [options] came with, and when: a row that keeps a value of its own goes back to the watch's with each. */
@@ -455,7 +481,10 @@ class WatchLink(
                     _state.value = LinkState.Mismatch(watchIsNewer = agreement.peerIsNewer, watchVersion = remote.device?.systemVersion)
                     return Outcome.MISMATCH
                 }
-                is Agreement.Agreed -> _facesSpoken.value = agreement.has(Service.FACES)
+                is Agreement.Agreed -> {
+                    _facesSpoken.value = agreement.has(Service.FACES)
+                    _facesEdited.value = (agreement.services[Service.FACES.id] ?: 0) >= 2
+                }
             }
             onAuthenticated()
             onConnected(remote)
@@ -531,6 +560,11 @@ class WatchLink(
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
             is FacesState -> _faces.value = WatchFaces(message.checked(), fresh = true)
+            is FaceStyle -> _faceStyle.value = WatchFaceStyle(message.checked(), fresh = true)
+            is FacePreview -> _facePreviews.update { known ->
+                val hash = message.pictureHash?.takeIf { HASH.matches(it) }
+                (known + (message.token to hash)).let { all -> if (all.size > PREVIEWS_KEPT) all.entries.drop(all.size - PREVIEWS_KEPT).associate { it.toPair() } else all }
+            }
             is OptionsState -> {
                 _options.value = message.options
                 _optionsReport.update { OptionsReport(it.number + 1, SystemClock.elapsedRealtime(), fresh = true) }
@@ -591,6 +625,33 @@ class WatchLink(
         return number
     }
 
+    /** Asks the watch for a face's settings and follows them for the rest of the session ([faceStyle]). */
+    fun followFaceStyle(id: String) {
+        val current = session ?: return
+        // What is known of a face's settings is from an earlier asking: the answer to this one is the word to go by (review)
+        _faceStyle.update { it?.copy(fresh = false) }
+        facesOut.trySend(FaceRequest(current, FaceStyleRequest(id)))
+    }
+
+    /**
+     * Changes settings of the face on the watch; the watch answers with the face's settings as they are then. The
+     * change's number among this session's ([FaceStyle.answered] says when it is answered), or null without a session.
+     */
+    fun setFaceStyle(id: String, values: List<StyleValue>): Int? {
+        val current = session ?: return null
+        val number = current.stylesAsked.incrementAndGet()
+        facesOut.trySend(FaceRequest(current, SetFaceStyle(id, values)))
+        return number
+    }
+
+    /** Asks the watch for a picture of the face with [values] in place of its own, nothing applied; the token [facePreviews] answers under, or null without a session. */
+    fun previewFace(id: String, values: List<StyleValue>): Int? {
+        val current = session ?: return null
+        val token = previewTokens.incrementAndGet()
+        facesOut.trySend(FaceRequest(current, FacePreviewRequest(id, values, token)))
+        return token
+    }
+
     /**
      * Forgets the watch (SPEC §4.8): tells it when connected, then the keys, the pairing and the association go. The
      * app's own settings stay.
@@ -635,7 +696,10 @@ class WatchLink(
         _watchDevice.value = null
         _options.value = emptyList()
         _faces.value = null
+        _faceStyle.value = null
+        _facePreviews.value = emptyMap()
         _facesSpoken.value = null
+        _facesEdited.value = false
         blobs.clear()
         pictures.clear()
         _timeStatus.value = null
@@ -718,6 +782,9 @@ class WatchLink(
 
         /** How many choices among the faces were made in this session: the watch counts those it took the same way. */
         val facesAsked = AtomicInteger()
+
+        /** And how many changes of a face's settings. */
+        val stylesAsked = AtomicInteger()
         private var receivers = emptyList<BroadcastReceiver>()
         private var lastBattery: Pair<Int?, Boolean>? = null
 
@@ -783,6 +850,10 @@ class WatchLink(
 
     companion object {
         private const val TAG = "WatchLink"
+        private val HASH = Regex("[0-9a-f]{64}")
+
+        /** As many answers about pictures of options not applied as a page of them needs, and more. */
+        private const val PREVIEWS_KEPT = 64
         private const val HANDSHAKE_TIMEOUT_MS = 30_000L
         private const val SHORT_SESSION_MS = 10_000L
         private const val FORGET_DELIVERY_MS = 3_000L

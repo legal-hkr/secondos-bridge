@@ -288,4 +288,10 @@
     <string name="msg_face_hidden">Face hidden (%s).</string>
     <string name="msg_face_removed">The face is no longer on the watch (%s).</string>
     <string name="desc_no_faces">Faces will appear when the watch connects.</string>
+    <string name="button_edit">Edit</string>
+    <string name="button_set_and_edit">Set and edit</string>
+    <string name="button_restore_face">Restore</string>
+    <string name="msg_face_restored">Face settings restored.</string>
+    <string name="msg_face_change_not_taken">The face didn’t accept the change.</string>
+    <string name="msg_face_failed_edit">The watch didn’t start this face. It can’t be edited.</string>
 </resources>

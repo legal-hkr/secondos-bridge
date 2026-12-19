@@ -389,7 +389,7 @@ private fun SettingsGroupScope.appChoice(options: WatchOptions, key: String, tit
  * null until it comes.
  */
 @Composable
-private fun watchBlob(hash: String?): ByteArray? {
+internal fun watchBlob(hash: String?): ByteArray? {
     val app = LocalContext.current.applicationContext as SecondOSApplication
     val arrivals by app.link.blobs.arrivals.collectAsState()
     val state by app.link.state.collectAsState()

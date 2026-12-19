@@ -42,6 +42,7 @@ import sh.hnet.secondos.ui.add.ConnectScreen
 import sh.hnet.secondos.ui.add.ScannerScreen
 import sh.hnet.secondos.ui.add.WelcomeScreen
 import sh.hnet.secondos.ui.components.launchSnackbar
+import sh.hnet.secondos.ui.faces.FaceEditScreen
 import sh.hnet.secondos.ui.faces.FacesScreen
 import sh.hnet.secondos.ui.notifications.NotificationAppsScreen
 import sh.hnet.secondos.ui.notifications.NotificationsScreen
@@ -178,7 +179,10 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.Notifications> { NotificationsScreen(onBack = back, onOpenApps = { open(Screen.NotificationApps) }) }
                     entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
-                    entry<Screen.Faces> { FacesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
+                    // Once: a second tap as the editor opens must not open another over it
+                    entry<Screen.Faces> { FacesScreen(onBack = back, onEdit = { if (stack.lastOrNull() == Screen.Faces) open(Screen.FaceEdit(it)) }, snackbars = snackbars, messageScope = scope) }
+                    // Back only from this page: it also leaves by itself, when its face is gone or no longer the one on the watch
+                    entry<Screen.FaceEdit> { key -> FaceEditScreen(key.id, onBack = { if (stack.lastOrNull() == key) back() }, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchSettings> { WatchSettingsScreen(onBack = back, onOpen = { open(Screen.WatchSettingsPage(it)) }) }
                     entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, onOpenChoice = { open(Screen.WatchChoice(it)) }, snackbars = snackbars, messageScope = scope) }
                     // Back only from this page: a second tap while it leaves must not take the page under it away too (review)

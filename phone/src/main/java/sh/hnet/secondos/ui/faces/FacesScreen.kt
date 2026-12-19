@@ -25,13 +25,16 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarDuration
@@ -100,12 +103,13 @@ private data class Choosing(val id: String, val request: Int)
  * one, showing or hiding it. Everything happens on the watch – the page shows what the watch reports.
  */
 @Composable
-fun FacesScreen(onBack: () -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
+fun FacesScreen(onBack: () -> Unit, onEdit: (String) -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
     val app = LocalContext.current.applicationContext as SecondOSApplication
     val link = app.link
     val state by link.state.collectAsState()
     val faces by link.faces.collectAsState()
     val spoken by link.facesSpoken.collectAsState()
+    val edited by link.facesEdited.collectAsState()
     val connected = state == LinkState.Connected
 
     var choosing by remember { mutableStateOf<Choosing?>(null) }
@@ -171,7 +175,16 @@ fun FacesScreen(onBack: () -> Unit, snackbars: SnackbarHostState, messageScope: 
             // The page's own items and the faces don't share names: a face's id is whatever the watch sent (review)
             if (current != null) {
                 item(key = "page current", span = { GridItemSpan(maxLineSpan) }, contentType = "current") {
-                    CurrentFace(current, setting = setting(current), failed = failed(current), modifier = Modifier.animateItem(), onClick = { sheetId = current.id })
+                    CurrentFace(
+                        // Editing is offered for a watch that takes it from the phone
+                        if (edited) current else current.copy(editable = false),
+                        setting = setting(current),
+                        failed = failed(current),
+                        connected = connected,
+                        modifier = Modifier.animateItem(),
+                        onClick = { sheetId = current.id },
+                        onEdit = { onEdit(current.id) },
+                    )
                 }
             }
             item(key = "page visible", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
@@ -223,13 +236,24 @@ fun FacesScreen(onBack: () -> Unit, snackbars: SnackbarHostState, messageScope: 
         }
         ModalBottomSheet(onDismissRequest = { sheetId = null }, sheetState = sheetState, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
             FaceSheet(
-                face = face,
+                face = if (edited) face else face.copy(editable = false),
                 faces = known,
                 current = isCurrent,
                 setting = isSetting,
                 failed = face.failed || (isCurrent && known.state.facePhase == FacePhase.FAILED),
                 connected = connected,
                 onSet = { link.setFace(face.id)?.let { choosing = Choosing(face.id, it) } },
+                onEdit = {
+                    sheetId = null
+                    onEdit(face.id)
+                },
+                // One step for both (SPEC §6.7): the face is chosen and its editor opens at once, waiting for it to run
+                onSetAndEdit = {
+                    if (link.setFace(face.id) != null) {
+                        sheetId = null
+                        onEdit(face.id)
+                    }
+                },
                 onVisible = { shown ->
                     val request = link.setFaceVisible(face.id, shown)
                     if (shown) {
@@ -255,7 +279,7 @@ fun FacesScreen(onBack: () -> Unit, snackbars: SnackbarHostState, messageScope: 
 
 /** The face on the watch, on top of the page: its picture large, its name, how it fares. */
 @Composable
-private fun CurrentFace(face: WatchFace, setting: Boolean, failed: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun CurrentFace(face: WatchFace, setting: Boolean, failed: Boolean, connected: Boolean, modifier: Modifier, onClick: () -> Unit, onEdit: () -> Unit) {
     Column(modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         val description = faceDescription(face, current = true, hidden = false, setting = setting, failed = failed)
         key(face.id) {
@@ -265,6 +289,15 @@ private fun CurrentFace(face: WatchFace, setting: Boolean, failed: Boolean, modi
         Text(face.name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(4.dp))
         StateLine(current = true, setting = setting, failed = failed, system = false, large = true)
+        // A face with nothing to edit has no button, and no word about why (SPEC §5.3)
+        if (face.editable && !failed && !setting) {
+            Spacer(Modifier.height(12.dp))
+            FilledTonalButton(onClick = onEdit, enabled = connected, modifier = Modifier.height(40.dp)) {
+                Icon(painterResource(R.drawable.ic_edit), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text(stringResource(R.string.button_edit))
+            }
+        }
     }
 }
 
@@ -337,7 +370,18 @@ private fun StateLine(current: Boolean, setting: Boolean, failed: Boolean, syste
  * @param onVisible Shows or hides the face; the choice's number among the session's, or null when it couldn't be made
  */
 @Composable
-private fun FaceSheet(face: WatchFace, faces: WatchFaces, current: Boolean, setting: Boolean, failed: Boolean, connected: Boolean, onSet: () -> Unit, onVisible: (Boolean) -> Int?) {
+private fun FaceSheet(
+    face: WatchFace,
+    faces: WatchFaces,
+    current: Boolean,
+    setting: Boolean,
+    failed: Boolean,
+    connected: Boolean,
+    onSet: () -> Unit,
+    onEdit: () -> Unit,
+    onSetAndEdit: () -> Unit,
+    onVisible: (Boolean) -> Int?,
+) {
     Column(
         // A long name at a large font takes the room: the switch stays within reach
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -363,6 +407,14 @@ private fun FaceSheet(face: WatchFace, faces: WatchFaces, current: Boolean, sett
                     Text(stringResource(R.string.button_set_face))
                 }
             }
+            // A face that can be edited: chosen and edited in one step (it is edited only while it is on the watch)
+            if (face.editable && !failed && !setting) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onSetAndEdit, enabled = connected, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text(stringResource(R.string.button_set_and_edit)) }
+            }
+        } else if (face.editable) {
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onEdit, enabled = connected, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text(stringResource(R.string.button_edit)) }
         }
         Spacer(Modifier.height(16.dp))
         // The current face, and one being made it, is always shown. Otherwise the switch keeps the user's word until

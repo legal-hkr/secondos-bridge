@@ -287,4 +287,10 @@
     <string name="msg_face_hidden">Ukryto tarczę (%s).</string>
     <string name="msg_face_removed">Tarczy nie ma już na zegarku (%s).</string>
     <string name="desc_no_faces">Tarcze pojawią się, gdy zegarek się połączy.</string>
+    <string name="button_edit">Edytuj</string>
+    <string name="button_set_and_edit">Ustaw i edytuj</string>
+    <string name="button_restore_face">Przywróć</string>
+    <string name="msg_face_restored">Przywrócono ustawienia tarczy.</string>
+    <string name="msg_face_change_not_taken">Tarcza nie przyjęła zmiany.</string>
+    <string name="msg_face_failed_edit">Zegarek nie uruchomił tej tarczy. Nie da się jej edytować.</string>
 </resources>

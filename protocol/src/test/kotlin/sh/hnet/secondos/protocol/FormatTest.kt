@@ -175,6 +175,15 @@ class FormatTest {
         assertEquals(Service.BLOBS.id, Codec.frame(BlobRequest("ab")).service)
     }
 
+    @Test fun notificationPicturesGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        val plain = PhoneNotification(key = "k", packageName = "p", appName = "a")
+        // Fields 24 and 25 after everything older; a message's picture is its field 4
+        assertEquals(true, hex(NotificationPosted(plain.copy(pictureHash = "ab", avatarHash = "cd"))).endsWith("c20102" + "6162" + "ca0102" + "6364"))
+        val withMessage = plain.copy(messages = listOf(PhoneMessage("s", "", 5, "ab")))
+        assertEquals(withMessage, (Codec.decode(Codec.frame(NotificationPosted(withMessage))) as NotificationPosted).notification)
+    }
+
     @Test fun aBlobComesTogetherOnlyWholeAndInOrder() {
         val data = ByteArray(BlobLimits.CHUNK * 2 + 10) { (it % 251).toByte() }
         val hash = BlobAssembler.hash(data)

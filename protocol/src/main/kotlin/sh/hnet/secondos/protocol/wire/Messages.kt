@@ -258,6 +258,13 @@ data class PhoneNotification(
     @ProtoNumber(22) val alertOnce: Boolean = false,
     /** What the watch may do with it on the phone ([RunAction]), in the app's order. */
     @ProtoNumber(23) val actions: List<PhoneAction> = emptyList(),
+    /**
+     * The notification's picture (`BigPictureStyle`), its SHA-256 in hexadecimal: the watch asks for one it doesn't
+     * have ([BlobRequest]). At most [NotificationLimits.PICTURE_PX] a side. A conversation's is its message's ([PhoneMessage.pictureHash]).
+     */
+    @ProtoNumber(24) val pictureHash: String? = null,
+    /** Whose it is (the notification's large icon: in a conversation the other person's or the group's picture), as [pictureHash]; a square of [NotificationLimits.AVATAR_PX]. */
+    @ProtoNumber(25) val avatarHash: String? = null,
 )
 
 /**
@@ -274,12 +281,16 @@ data class PhoneAction(
     @ProtoNumber(5) val freeForm: Boolean = false,
 )
 
-/** One message of a conversation (`MessagingStyle`). [sender] absent: the phone's user. */
+/**
+ * One message of a conversation (`MessagingStyle`). [sender] absent: the phone's user. [pictureHash]: the picture sent
+ * with it, as [PhoneNotification.pictureHash] – its [text] then stands in for it where the picture can't be shown.
+ */
 @Serializable
 data class PhoneMessage(
     @ProtoNumber(1) val sender: String? = null,
     @ProtoNumber(2) val text: String,
     @ProtoNumber(3) @ProtoType(ProtoIntegerType.SIGNED) val time: Long = 0,
+    @ProtoNumber(4) val pictureHash: String? = null,
 )
 
 /** The watch asks for an icon by its hash. */
@@ -343,6 +354,10 @@ object NotificationLimits {
     /** How many the watch shows: Android allows a package 25 notifications, one is left free. The phone sends its newest. */
     const val SHOWN = 24
     const val ICON_PX = 48
+
+    /** A picture's longer side: the watch's screen. */
+    const val PICTURE_PX = 416
+    const val AVATAR_PX = 96
 
     /** A key longer than this isn't sent at all: it can't be cut. */
     const val KEY = 500

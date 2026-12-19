@@ -256,14 +256,14 @@
 
     <!-- The backup of the watch's settings (LOGIKA-5, D84–D86): a second group on the backup page, a file of its own -->
     <string name="desc_restore_watch_backup">Zastępuje ustawienia tego zegarka</string>
-    <string name="msg_restore_watch_summary">Ustawienia tego zegarka zostaną zastąpione tymi z kopii, także jego nazwa i język.</string>
+    <string name="msg_restore_watch_summary">Ustawienia tego zegarka zostaną zastąpione tymi z kopii, także jego nazwa, język i bieżąca tarcza.</string>
     <string name="msg_watch_restored">Przywrócono ustawienia zegarka</string>
     <string name="msg_watch_restored_partly">Przywrócono ustawienia zegarka: %1$d z %2$d.</string>
     <string name="error_watch_not_connected">Zegarek nie jest połączony.</string>
     <string name="label_restoring_watch">Przywracanie…</string>
     <string name="msg_watch_nothing_to_restore">Kopia nie zawiera ustawień zegarka.</string>
     <string name="error_watch_restore_lost">Połączenie z zegarkiem zostało przerwane. Część ustawień mogła nie zostać przywrócona.</string>
-    <string name="msg_watch_backup_intro">Kopia obejmuje to, co ustawia się tutaj, w ustawieniach zegarka. Nie obejmuje kodu PIN, sieci Wi-Fi ani sparowanych urządzeń.</string>
+    <string name="msg_watch_backup_intro">Kopia obejmuje ustawienia zegarka zmieniane w tej aplikacji, bieżącą tarczę i tarcze widoczne w wyborze. Nie obejmuje kodu PIN, sieci Wi-Fi ani sparowanych urządzeń. Tarcze i aplikacje, których nie ma na zegarku, są pomijane przy przywracaniu.</string>
     <string name="error_watch_backup_in_app"><![CDATA[Plik <b>%s</b> to kopia ustawień zegarka. Przywróć ją w sekcji Zegarek › Ustawienia › Kopia zapasowa.]]></string>
     <string name="error_app_backup_in_watch"><![CDATA[Plik <b>%s</b> to kopia ustawień aplikacji. Przywróć ją w Ustawieniach › Kopia zapasowa.]]></string>
     <string name="msg_restore_watch_other"><![CDATA[To kopia innego zegarka: <b>%s</b>.]]></string>

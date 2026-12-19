@@ -1,11 +1,17 @@
 package sh.hnet.secondos.backup
 
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sh.hnet.secondos.protocol.wire.FaceLimits
+import sh.hnet.secondos.protocol.wire.FacePhase
+import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.OptionKeys
 import sh.hnet.secondos.protocol.wire.OptionValue
+import sh.hnet.secondos.protocol.wire.WatchFace
 
 class BackupTest {
     private val backup = BackupFile(
@@ -241,5 +247,140 @@ class BackupTest {
         assertEquals(listOf("button_top", "button_bottom"), plan.changes.map { it.key })
         // The watch didn't have the app: its button stays as it was, and is named as not restored
         assertEquals(listOf("button_top"), WatchBackup.missing(plan.wanted, listOf(OptionValue("button_top", stringValue = ""), OptionValue("button_bottom", stringValue = ""))))
+    }
+
+    private val watchFaces = FacesState(listOf(WatchFace("a", "A"), WatchFace("b", "B", visible = false), WatchFace("own", "SecondOS", system = true)), current = "a")
+
+    @Test fun theFacesAreKeptWithoutTheirPictures() {
+        val kept = WatchBackup.faces(watchFaces.copy(faces = watchFaces.faces.map { it.copy(pictureHash = "ab".repeat(32)) }))
+        assertEquals(WatchBackupFaces("a", listOf(WatchBackupFace("a", "A", true), WatchBackupFace("b", "B", false), WatchBackupFace("own", "SecondOS", true))), kept)
+        assertEquals(null, WatchBackup.faces(FacesState()))
+        // In the file and back
+        val file = watch.copy(faces = kept)
+        assertEquals(kept, (Backup.check(Backup.encode(file)) as BackupCheck.Watch).backup.faces)
+    }
+
+    @Test fun restoringFacesSetsTheCurrentOneFirstThenShowsAndHides() {
+        // The backup: b on the watch, a hidden. The watch: a on it, b hidden
+        val backup = WatchBackupFaces("b", listOf(WatchBackupFace("a", "A", false), WatchBackupFace("b", "B", true), WatchBackupFace("own", "SecondOS", true)))
+        val plan = WatchBackup.facesPlan(backup, watchFaces)
+        assertEquals("b", plan.current)
+        assertEquals(listOf("a" to false, "b" to true), plan.visible.map { it.id to it.visible })
+        assertEquals(4, plan.wanted)
+        assertEquals(emptyList<String>(), plan.left)
+        // The watch as the backup wants it: nothing to send, all of it counted as had
+        val same = WatchBackup.facesPlan(WatchBackup.faces(watchFaces), watchFaces)
+        assertEquals(null, same.current)
+        assertEquals(emptyList<WatchBackupFace>(), same.visible)
+        assertEquals(4, same.wanted)
+        assertEquals(emptyList<String>(), WatchBackup.facesMissing(same, watchFaces))
+    }
+
+    @Test fun aFaceTheWatchLacksIsPassedOverButTheCurrentOneIsLeft() {
+        val backup = WatchBackupFaces("gone", listOf(WatchBackupFace("gone", "Gone", true), WatchBackupFace("b", "B", true)))
+        val plan = WatchBackup.facesPlan(backup, watchFaces)
+        assertEquals(null, plan.current)
+        assertEquals(listOf("b"), plan.visible.map { it.id })
+        assertEquals(listOf(WatchBackup.FACE_CURRENT), plan.left)
+        assertEquals(1, plan.wanted)
+    }
+
+    @Test fun theFaceThatWillBeOnTheWatchIsNeverAskedToHide() {
+        // The backup wants a hidden, and names a current face the watch lacks: a stays on the watch, and shown
+        val plan = WatchBackup.facesPlan(WatchBackupFaces("gone", listOf(WatchBackupFace("a", "A", false))), watchFaces)
+        assertEquals(emptyList<WatchBackupFace>(), plan.visible)
+        assertEquals(0, plan.wanted)
+        // A file that hides its own current face
+        val odd = WatchBackup.facesPlan(WatchBackupFaces("b", listOf(WatchBackupFace("b", "B", false))), watchFaces)
+        assertEquals("b", odd.current)
+        assertEquals(emptyList<WatchBackupFace>(), odd.visible)
+    }
+
+    @Test fun whatTheWatchDidNotTakeOfTheFacesIsNamed() {
+        val backup = WatchBackupFaces("b", listOf(WatchBackupFace("a", "A", false), WatchBackupFace("b", "B", true)))
+        val plan = WatchBackup.facesPlan(backup, watchFaces)
+        // The watch stayed as it was
+        assertEquals(listOf("face_current", "faces_visible (A)", "faces_visible (B)"), WatchBackup.facesMissing(plan, watchFaces))
+        val after = FacesState(listOf(WatchFace("a", "A", visible = false), WatchFace("b", "B"), WatchFace("own", "SecondOS")), current = "b")
+        assertEquals(emptyList<String>(), WatchBackup.facesMissing(plan, after))
+    }
+
+    @Test fun aWatchThatSaysNothingOfItsFacesRestoresNone() {
+        val backup = WatchBackupFaces("b", listOf(WatchBackupFace("a", "A", false)))
+        val plan = WatchBackup.facesPlan(backup, null)
+        assertEquals(0, plan.wanted)
+        assertEquals(listOf("face_current", "faces_visible"), plan.left)
+        // And a backup without faces asks nothing of any watch
+        val none = WatchBackup.facesPlan(null, watchFaces)
+        assertEquals(0, none.wanted)
+        assertEquals(emptyList<String>(), none.left)
+    }
+
+    @Test fun aFileIsHeldToWhatFacesMayBe() {
+        val backup = WatchBackupFaces("a", listOf(WatchBackupFace("a", "A", true), WatchBackupFace("a", "Again", false), WatchBackupFace("", "Nameless"), WatchBackupFace("x".repeat(FaceLimits.TEXT + 1), "Long")))
+        val plan = WatchBackup.facesPlan(backup, watchFaces)
+        assertEquals(listOf("a"), plan.wantedVisible.map { it.id })
+        assertEquals(true, plan.wantedVisible.single().visible)
+    }
+
+    @Test fun theCurrentFaceIsRestoredOnceItRuns() {
+        val backup = WatchBackupFaces("b", listOf(WatchBackupFace("b", "B", true)))
+        val plan = WatchBackup.facesPlan(backup, watchFaces)
+        fun watch(phase: FacePhase, answered: Int) = FacesState(listOf(WatchFace("a", "A"), WatchFace("b", "B")), current = "b", phase = phase.code, answered = answered)
+        // Starting: answered, not there yet – waited for; running: there; not started: named
+        assertEquals(false, WatchBackup.facesSettled(plan, watch(FacePhase.STARTING, 2), asked = 2))
+        assertEquals(listOf("face_current"), WatchBackup.facesMissing(plan, watch(FacePhase.STARTING, 2)))
+        assertEquals(true, WatchBackup.facesSettled(plan, watch(FacePhase.RUNNING, 2), asked = 2))
+        assertEquals(emptyList<String>(), WatchBackup.facesMissing(plan, watch(FacePhase.RUNNING, 2)))
+        assertEquals(true, WatchBackup.facesSettled(plan, watch(FacePhase.FAILED, 2), asked = 2))
+        assertEquals(listOf("face_current"), WatchBackup.facesMissing(plan, watch(FacePhase.FAILED, 2)))
+        // A state that doesn't count the last choice yet, or none at all, settles nothing
+        assertEquals(false, WatchBackup.facesSettled(plan, watch(FacePhase.RUNNING, 1), asked = 2))
+        assertEquals(false, WatchBackup.facesSettled(plan, null, asked = 2))
+        // The backup's current face is on the watch but didn't start: chosen again
+        assertEquals("b", WatchBackup.facesPlan(backup, watch(FacePhase.FAILED, 0)).current)
+        assertEquals(null, WatchBackup.facesPlan(backup, watch(FacePhase.RUNNING, 0)).current)
+    }
+
+    @Test fun theFacesGoneFromTheWatchMeanwhileAreNamedByTheFilesName() {
+        val plan = WatchBackup.facesPlan(WatchBackupFaces("b", listOf(WatchBackupFace("b", "B\nfrom the file", true))), watchFaces)
+        assertEquals(listOf("face_current", "faces_visible (Bfrom the file)"), WatchBackup.facesMissing(plan, null))
+        // On the watch, the watch's own name for it
+        assertEquals(listOf("face_current", "faces_visible (B)"), WatchBackup.facesMissing(plan, watchFaces))
+    }
+
+    @Test fun theRestoreIsCountedOptionsAndFacesTogether() {
+        val options = listOf(OptionValue("wrist_raise", boolValue = true), OptionValue("tap_to_wake", boolValue = true))
+        val file = watch.copy(
+            options = listOf(WatchBackupOption("wrist_raise", bool = false), WatchBackupOption("tap_to_wake", bool = true), WatchBackupOption("unknown_here", bool = true)),
+            faces = WatchBackupFaces("gone", listOf(WatchBackupFace("a", "A", true), WatchBackupFace("b", "B", true))),
+        )
+        val plan = WatchBackup.plan(file, options)
+        val faces = WatchBackup.facesPlan(file.faces, watchFaces)
+        // Nothing taken yet: wrist_raise and b's place in the picker are not as asked; the unknown option and the missing current face are left
+        val before = WatchBackup.count(plan, faces, options, watchFaces)
+        assertEquals(WatchRestoreCount(restored = 2, total = 6, left = listOf("unknown_here", "wrist_raise", "face_current", "faces_visible (B)")), before)
+        val after = WatchBackup.count(plan, faces, listOf(OptionValue("wrist_raise", boolValue = false), OptionValue("tap_to_wake", boolValue = true)), watchFaces.copy(faces = watchFaces.faces.map { it.copy(visible = true) }))
+        assertEquals(WatchRestoreCount(restored = 4, total = 6, left = listOf("unknown_here", "face_current")), after)
+        assertEquals(before.total - before.restored, before.left.size)
+    }
+
+    @Test fun theFacesAreWrittenUnderTheseNames() {
+        val text = Backup.encode(watch.copy(faces = WatchBackupFaces("a", listOf(WatchBackupFace("a", "A", false)))))
+        val faces = Backup.json.parseToJsonElement(text).jsonObject.getValue("faces").jsonObject
+        assertEquals("\"a\"", faces.getValue("current").toString())
+        assertEquals("""{"id":"a","name":"A","visible":false}""", faces.getValue("faces").jsonArray.single().toString())
+        // A watch without faces has no such key at all
+        assertEquals(false, Backup.json.parseToJsonElement(Backup.encode(watch)).jsonObject.containsKey("faces"))
+    }
+
+    @Test fun noMoreFacesThanAWatchCouldHave() {
+        val many = FacesState((0 until FaceLimits.FACES + 10).map { WatchFace("f$it", "F$it", visible = false) }, current = "f0")
+        val backup = WatchBackupFaces("f0", many.faces.map { WatchBackupFace(it.id, "n".repeat(500), true) })
+        val plan = WatchBackup.facesPlan(backup, many)
+        assertEquals(FaceLimits.FACES, plan.wantedVisible.size)
+        assertEquals(FaceLimits.TEXT, plan.wantedVisible.first().name.length)
+        // An id that is none, as the current face: nothing to restore, nothing claimed
+        assertEquals(emptyList<String>(), WatchBackup.facesPlan(WatchBackupFaces("", emptyList()), many).left)
     }
 }

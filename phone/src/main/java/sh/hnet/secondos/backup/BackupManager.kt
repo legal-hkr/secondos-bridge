@@ -30,6 +30,7 @@ import sh.hnet.secondos.link.WatchRecord
 import sh.hnet.secondos.notifications.AppChoices
 import sh.hnet.secondos.notifications.QuickReplyRules
 import sh.hnet.secondos.notifications.QuickReplyStore
+import sh.hnet.secondos.protocol.wire.FacesState
 import java.io.IOException
 import java.time.Instant
 
@@ -99,12 +100,26 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     }
 
     /**
+     * The watch's faces as it says them in this session, or null for a watch that tells nothing of them. The watch
+     * sends its faces after its options, a moment later: a watch that speaks of faces is given that moment (review).
+     */
+    private suspend fun facesNow(): FacesState? {
+        if (link.facesSpoken.value != true) return null
+        return withTimeoutOrNull(READY_WAIT_MS) {
+            combine(link.state, link.faces) { state, faces -> if (state != LinkState.Connected) false else if (faces?.fresh == true) true else null }.filterNotNull().first()
+        }?.let { ready -> link.faces.value?.takeIf { ready && it.fresh }?.state }
+    }
+
+    /**
      * The watch's settings to a file (LOGIKA-5, D84–D85), as the connected watch reports them now. Without the watch
      * or with nothing to keep, no file: the one the picker made isn't left behind empty, and a backup of nothing
      * would look whole (as the family's data backups).
      */
     suspend fun createWatch(uri: Uri): Created {
-        val options = if (watchReady()) WatchBackup.snapshot(link.options.value) else emptyList()
+        val ready = watchReady()
+        val options = if (ready) WatchBackup.snapshot(link.options.value) else emptyList()
+        // Taken with the options, as the watch says now: not later, when the file is being written (review)
+        val faces = if (ready) facesNow()?.let(WatchBackup::faces) else null
         val watch = link.record.value
         if (options.isEmpty() || watch == null) {
             withContext(Dispatchers.IO) { removeDocument(uri) }
@@ -127,6 +142,8 @@ class BackupManager(private val context: Context, private val choices: AppChoice
                     watchModel = listOfNotNull(watch.manufacturer, watch.model).joinToString(" ").takeIf { it.isNotEmpty() },
                     watchSystem = watch.systemVersion,
                     options = options,
+                    // A watch that tells nothing of its faces has none in its backup
+                    faces = faces,
                 ),
             )
         }
@@ -134,7 +151,7 @@ class BackupManager(private val context: Context, private val choices: AppChoice
 
     /** How restoring the watch's settings ended. */
     sealed interface WatchRestored {
-        /** [restored] of the backup's [total] options are on the watch as the backup has them; [left]: the keys of the others. */
+        /** [restored] of the backup's [total] options and faces are on the watch as the backup has them; [left]: the others, by key or name. */
         data class Done(val restored: Int, val total: Int, val left: List<String>) : WatchRestored
 
         /** The backup has nothing a watch's backup keeps. */
@@ -148,8 +165,8 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     }
 
     /**
-     * Sets the connected watch's options as [backup] has them (D86): each one this watch has and takes, the others
-     * left and named. One restore at a time, and to its end whatever becomes of the screen that asked – a recreated
+     * Sets the connected watch's options and faces as [backup] has them (D86; faces SPEC §8): each one this watch has
+     * and takes, the others left and named. One restore at a time, and to its end whatever becomes of the screen that asked – a recreated
      * page (dark theme, font size) must not leave the watch with the brightness mode changed and its level not
      * (review).
      */
@@ -167,7 +184,8 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     private suspend fun restoreNow(backup: WatchBackupFile): WatchRestored {
         if (!watchReady()) return WatchRestored.NotConnected
         val plan = WatchBackup.plan(backup, link.options.value)
-        if (plan.wanted.isEmpty() && plan.left.isEmpty()) return WatchRestored.Nothing
+        val faces = WatchBackup.facesPlan(backup.faces, facesNow())
+        if (plan.wanted.isEmpty() && plan.left.isEmpty() && faces.wanted == 0 && faces.left.isEmpty()) return WatchRestored.Nothing
         if (plan.changes.isNotEmpty()) {
             val before = link.optionsReport.value.number
             if (!link.setOptions(plan.changes)) return WatchRestored.NotConnected
@@ -186,9 +204,31 @@ class BackupManager(private val context: Context, private val choices: AppChoice
                 } ?: break
             }
         }
-        val missing = WatchBackup.missing(plan.wanted, link.options.value)
-        if (missing.isNotEmpty() && link.state.value != LinkState.Connected) return WatchRestored.ConnectionLost
-        return WatchRestored.Done(plan.wanted.size - missing.size, plan.wanted.size + plan.left.size, plan.left + missing)
+        // The faces (faces SPEC §8): the current one first – the face that was on the watch can then be hidden. The
+        // watch counts the choices it took, so the state that answers the last one is known; after it the watch is
+        // heard until the chosen face runs or doesn't, and while something else isn't as asked and it still speaks
+        var asked: Int? = null
+        // Nothing has left the phone yet when the options had nothing to change: no watch, not a link lost midway (review)
+        val gone = if (plan.changes.isEmpty()) WatchRestored.NotConnected else WatchRestored.ConnectionLost
+        faces.current?.let { asked = link.setFace(it) ?: return gone }
+        for (face in faces.visible) asked = link.setFaceVisible(face.id, face.visible) ?: return WatchRestored.ConnectionLost
+        asked?.let { last ->
+            val deadline = SystemClock.elapsedRealtime() + RESTORE_WAIT_MS
+            while (link.state.value == LinkState.Connected) {
+                val heard = link.faces.value
+                val now = heard?.takeIf { it.fresh }?.state
+                val settled = WatchBackup.facesSettled(faces, now, last)
+                if (settled && WatchBackup.facesMissing(faces, now).isEmpty()) break
+                val wait = minOf(if (settled) RESTORE_QUIET_MS else RESTORE_WAIT_MS, deadline - SystemClock.elapsedRealtime())
+                if (wait <= 0) break
+                withTimeoutOrNull(wait) {
+                    combine(link.faces, link.state) { faces, state -> faces !== heard || state != LinkState.Connected }.first { it }
+                } ?: break
+            }
+        }
+        val count = WatchBackup.count(plan, faces, link.options.value, link.faces.value?.state)
+        if (count.left.size > plan.left.size + faces.left.size && link.state.value != LinkState.Connected) return WatchRestored.ConnectionLost
+        return WatchRestored.Done(count.restored, count.total, count.left)
     }
 
     /** Writes what [text] gives to the picked file; [noted] then takes when, to keep as the last backup's date. */

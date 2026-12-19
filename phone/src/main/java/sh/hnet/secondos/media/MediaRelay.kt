@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import sh.hnet.secondos.link.BlobStore
 import sh.hnet.secondos.notifications.AppIcons
 import sh.hnet.secondos.notifications.WatchListenerService
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
@@ -42,7 +43,7 @@ import java.io.IOException
  * One event at a time, in order ([events]): Android's callbacks (on the main thread), the session's messages and the
  * delayed send all pass through it. Nothing of what is played is logged or kept.
  */
-class MediaRelay(private val context: Context, private val icons: AppIcons, private val scope: CoroutineScope) {
+class MediaRelay(private val context: Context, private val icons: AppIcons, private val blobs: BlobStore, private val scope: CoroutineScope) {
     private val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val manager = context.getSystemService(MediaSessionManager::class.java)
     private val listener = ComponentName(context, WatchListenerService::class.java)
@@ -76,9 +77,6 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
     /** Since when there is nothing to control: said to the watch only once it lasts (a player between two tracks). */
     private var noneSince = 0L
     private var pending: Job? = null
-
-    /** The covers sent lately, by hash: the watch asks for one it doesn't have. */
-    private val covers = LinkedHashMap<String, ByteArray>()
 
     /** The cover made from the bitmap last seen: an app hands the same picture over with every change. */
     private var lastArt: Pair<Bitmap, String>? = null
@@ -205,7 +203,8 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
     }
 
     fun onBlobRequested(hash: String, send: suspend (Message) -> Unit) = post {
-        val cover = covers[hash]
+        // Covers, and the pictures of notifications: one store, one way to the watch
+        val cover = blobs.get(hash)
         // A piece an event: a command from the watch doesn't wait behind a whole cover (review)
         if (cover == null) send(BlobChunk(hash)) else BlobAssembler.split(hash, cover).forEach { chunk -> post { send(chunk) } }
     }
@@ -336,17 +335,14 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
 
     /** The cover as the watch gets it – a square of its screen's size, cut from the middle, WebP – kept for when the watch asks; its hash. */
     private fun cover(art: Bitmap): String? {
-        lastArt?.let { (bitmap, hash) -> if (bitmap.sameAs(art) && hash in covers) return hash }
+        lastArt?.let { (bitmap, hash) -> if (bitmap.sameAs(art) && hash in blobs) return hash }
         return try {
             val side = minOf(art.width, art.height)
             if (side <= 0) return null
             val square = Bitmap.createBitmap(art, (art.width - side) / 2, (art.height - side) / 2, side, side)
             val scaled = if (side > MediaLimits.COVER_PX) square.scale(MediaLimits.COVER_PX, MediaLimits.COVER_PX) else square
             val bytes = ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, COVER_QUALITY, it) }.toByteArray()
-            val hash = BlobAssembler.hash(bytes)
-            covers.remove(hash)
-            covers[hash] = bytes
-            while (covers.size > COVERS_KEPT) covers.remove(covers.keys.first())
+            val hash = blobs.put(bytes)
             lastArt = art to hash
             hash
         } catch (e: RuntimeException) {
@@ -360,7 +356,6 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
         const val SETTLE_MS = 150L
         const val VOLUME_SETTLE_MS = 100L
         const val COVER_QUALITY = 80
-        const val COVERS_KEPT = 4
         const val MAX_STEPS = 5
 
         /** How long nothing must play before the watch is told so. */

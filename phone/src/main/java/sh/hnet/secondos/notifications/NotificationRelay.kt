@@ -8,6 +8,7 @@ import android.app.RemoteInput
 import android.content.Intent
 import android.os.Bundle
 import android.content.Context
+import android.net.Uri
 import android.graphics.Bitmap
 import android.os.PowerManager
 import android.os.Process
@@ -25,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import sh.hnet.secondos.link.BlobStore
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
 import sh.hnet.secondos.protocol.wire.ActionOutcome
 import sh.hnet.secondos.protocol.wire.ActionResult
@@ -52,8 +54,13 @@ import java.io.IOException
  * One event at a time, in order ([events]): the listener's callbacks, the session's messages and the delayed sends all
  * pass through it. Nothing of a notification's content is logged or kept on disk.
  */
-class NotificationRelay(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val icons: AppIcons, private val scope: CoroutineScope) {
+class NotificationRelay(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val icons: AppIcons, private val blobs: BlobStore, private val scope: CoroutineScope) {
     private val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val pictures = NotificationPictures(context, blobs)
+
+    /** A notification's pictures as last made, by key: made again only for a newer post – the ranking changes often, and making them costs. */
+    private class Pictured(val postTime: Long, val picture: String?, val avatar: String?, val messages: Map<Uri, String>)
+    private val pictured = HashMap<String, Pictured>()
 
     // Everything below belongs to the events' coroutine
     private var listener: NotificationListenerService? = null
@@ -155,6 +162,7 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         active.forEach { sbn -> convert(service, sbn)?.let { next[it.key] = it } }
         current.clear()
         current.putAll(next)
+        pictured.keys.retainAll(next.keys)
     }
 
     // ---- The session ----
@@ -314,6 +322,7 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     private suspend fun remove(key: String) {
         delayed.remove(key)?.cancel()
         lastSent.remove(key)
+        pictured.remove(key)
         if (current.remove(key) == null) return
         if (onWatch.remove(key)) trySend(NotificationRemoved(key))
         // Room for an older one
@@ -365,6 +374,22 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
         val public = n.publicVersion?.extras
         // The user's choice for the phone's lock screen (per app or channel) before the app's own: a locked watch shows no more
+        // Each message's picture goes with it (D78: only the last one's left the others a word where a picture was)
+        val messages = style?.messages.orEmpty().takeLast(NotificationLimits.MESSAGES)
+        val before = pictured[sbn.key]
+        val made = before?.takeIf { known -> known.postTime == sbn.postTime && (listOfNotNull(known.picture, known.avatar) + known.messages.values).all { it in blobs } }
+            ?: Pictured(
+                sbn.postTime,
+                picture = if (style == null) pictures.picture(n) else null,
+                // One avatar a notification (D77): in a group no one sender stands for it
+                avatar = pictures.avatar(n, messages.lastOrNull { it.person != null }?.person?.icon?.takeIf { style?.isGroupConversation != true }?.toIcon(context)),
+                // A conversation is posted again with every message: the pictures made for the last post aren't made again
+                messages = messages.mapNotNull { m ->
+                    val uri = m.dataUri?.takeIf { m.dataMimeType?.startsWith("image/") == true } ?: return@mapNotNull null
+                    val hash = before?.messages?.get(uri)?.takeIf { it in blobs } ?: pictures.messagePicture(uri, m.dataMimeType) ?: return@mapNotNull null
+                    uri to hash
+                }.toMap(),
+            ).also { pictured[sbn.key] = it }
         val visibility = ranking.lockscreenVisibilityOverride.takeIf { ranked && it != NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE } ?: n.visibility
         return PhoneNotification(
             key = sbn.key,
@@ -385,14 +410,16 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
             dismissable = sbn.isClearable,
             conversationTitle = style?.conversationTitle?.toString()?.take(NotificationLimits.TITLE),
             groupConversation = style?.isGroupConversation == true,
-            messages = style?.messages.orEmpty().takeLast(NotificationLimits.MESSAGES).mapNotNull { m ->
+            messages = messages.mapNotNull { m ->
                 val text = m.text?.toString()?.take(NotificationLimits.MESSAGE_TEXT) ?: return@mapNotNull null
-                PhoneMessage(m.person?.name?.toString()?.take(NotificationLimits.NAME), text, m.timestamp)
+                PhoneMessage(m.person?.name?.toString()?.take(NotificationLimits.NAME), text, m.timestamp, m.dataUri?.let(made.messages::get))
             },
             subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.take(NotificationLimits.TITLE),
             postTime = sbn.postTime,
             alertOnce = n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0,
             actions = n.actions.orEmpty().mapIndexedNotNull(::action).take(NotificationLimits.ACTIONS),
+            pictureHash = made.picture,
+            avatarHash = made.avatar,
         )
     }
 

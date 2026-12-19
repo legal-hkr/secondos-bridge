@@ -2,6 +2,7 @@ package sh.hnet.secondos
 
 import android.app.Application
 import sh.hnet.secondos.backup.BackupManager
+import sh.hnet.secondos.link.BlobStore
 import sh.hnet.secondos.link.KeyVault
 import sh.hnet.secondos.link.Pairing
 import sh.hnet.secondos.link.WatchLink
@@ -46,8 +47,9 @@ class SecondOSApplication : Application() {
         choices = AppChoices(this, scope)
         replies = QuickReplyStore(this, scope)
         val icons = AppIcons(this)
-        notifications = NotificationRelay(this, choices, replies, icons, scope)
-        media = MediaRelay(this, icons, scope)
+        val blobs = BlobStore()
+        notifications = NotificationRelay(this, choices, replies, icons, blobs, scope)
+        media = MediaRelay(this, icons, blobs, scope)
         dnd = PhoneDnd(this, choices, scope)
         backup = BackupManager(this, choices, replies)
         link = WatchLink(this, store, keys, notifications, dnd, media)

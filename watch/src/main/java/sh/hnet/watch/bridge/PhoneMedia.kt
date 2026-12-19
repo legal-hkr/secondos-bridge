@@ -12,18 +12,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import sh.hnet.secondos.protocol.wire.BlobAssembler
-import sh.hnet.secondos.protocol.wire.BlobChunk
-import sh.hnet.secondos.protocol.wire.BlobRequest
 import sh.hnet.secondos.protocol.wire.MediaAction
 import sh.hnet.secondos.protocol.wire.MediaCommand
-import sh.hnet.secondos.protocol.wire.MediaLimits
 import sh.hnet.secondos.protocol.wire.MediaPlayback
 import sh.hnet.secondos.protocol.wire.MediaState
 import sh.hnet.secondos.protocol.wire.MediaWanted
 import sh.hnet.secondos.protocol.wire.Message
-import java.io.File
-import java.io.IOException
 
 /**
  * What the phone plays, on the watch (LOGIKA-4 §4): an ordinary media session of Android – title, artist, cover,
@@ -36,10 +30,8 @@ import java.io.IOException
  *
  * @param appIcon The phone app's icon by its hash, asked of the phone when the watch doesn't have it ([PhoneNotifications.appIcon])
  */
-class PhoneMedia(private val context: Context, private val store: PhoneStore, private val appIcon: (String?) -> Bitmap?) {
+class PhoneMedia(private val context: Context, private val store: PhoneStore, private val blobs: PhoneBlobs, private val appIcon: (String?) -> Bitmap?) {
     private val handler = Handler(Looper.getMainLooper())
-    private val covers = File(context.cacheDir, "covers")
-    private val assembler = BlobAssembler()
 
     // Everything below is guarded by this object: the session's thread, the main thread (the media session's callbacks) and Settings' binder threads
     private var send: ((Message) -> Unit)? = null
@@ -49,11 +41,6 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
 
     /** When [state] arrived (elapsed real time): the position counts on from there. */
     private var stateAt = 0L
-    private val asked = HashSet<String>()
-
-    /** Covers the phone couldn't give in this session: not asked for again and again. */
-    private val refused = HashSet<String>()
-
     /** The cover last shown, decoded once. */
     private var shownCover: Pair<String, Bitmap>? = null
 
@@ -82,9 +69,6 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
     @Synchronized
     fun onSessionUp(send: (Message) -> Unit) {
         this.send = send
-        asked.clear()
-        refused.clear()
-        assembler.clear()
         val wanted = store.mediaFromPhone
         send(MediaWanted(wanted))
         if (!wanted) release()
@@ -116,7 +100,6 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
     fun onForgotten() {
         send = null
         release()
-        covers.listFiles()?.forEach { it.delete() }
     }
 
     /** What the phone plays now. */
@@ -133,38 +116,10 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
         publish()
     }
 
-    /** A piece of a cover asked for. */
+    /** A picture asked for is there now ([PhoneBlobs]): the cover, if it is the one waited for. */
     @Synchronized
-    fun onBlob(chunk: BlobChunk) {
-        if (send == null || chunk.hash !in asked) return
-        if (chunk.total <= 0) {
-            // The phone no longer has it
-            asked.remove(chunk.hash)
-            refused += chunk.hash
-            return
-        }
-        val whole = assembler.add(chunk) ?: return
-        // Whole: asked for again when its file is gone (review: a cover that left the cache never came back)
-        asked.remove(chunk.hash)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(whole, 0, whole.size, bounds)
-        if (bounds.outWidth !in 1..MAX_COVER_PX || bounds.outHeight !in 1..MAX_COVER_PX) {
-            refused += chunk.hash
-            return
-        }
-        try {
-            covers.mkdirs()
-            // Under its name only when whole
-            val part = File(covers, chunk.hash + ".part")
-            part.writeBytes(whole)
-            if (!part.renameTo(File(covers, chunk.hash))) throw IOException("Not renamed")
-            // The newest few: a cover is asked for again when its album comes back
-            covers.listFiles()?.sortedByDescending { it.lastModified() }?.drop(COVERS_KEPT)?.forEach { it.delete() }
-        } catch (e: IOException) {
-            Log.w(TAG, "Cover not kept: ${e.javaClass.simpleName}")
-            return
-        }
-        if (state?.coverHash == chunk.hash) publish()
+    fun onBlob(hash: String) {
+        if (state?.coverHash == hash) publish()
     }
 
     /** An app icon the watch asked for is there now. */
@@ -183,6 +138,7 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
             it.setCallback(callback, handler)
             session = it
         }
+        blobs.retain(OWNER, setOfNotNull(now.coverHash))
         val cover = cover(now.coverHash)
         val icon = appIcon(now.iconHash)
         // The phone app's name: a session has no field for whose it is. And whether the link is there: without it the
@@ -240,20 +196,12 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
         if (!session.isActive) session.isActive = true
     }
 
-    /** The cover kept under [hash]; one the watch doesn't have is asked for, once a session. */
+    /** The cover kept under [hash], decoded once; one the watch doesn't have is asked for ([PhoneBlobs.file]). */
     private fun cover(hash: String?): Bitmap? {
-        if (hash == null || !hash.matches(HASH)) return null
-        shownCover?.let { (shown, bitmap) -> if (shown == hash) return bitmap }
-        val file = File(covers, hash)
-        if (file.exists()) {
-            file.setLastModified(System.currentTimeMillis())
-            BitmapFactory.decodeFile(file.path)?.let { bitmap ->
-                shownCover = hash to bitmap
-                return bitmap
-            }
-        }
-        if (hash !in refused && asked.add(hash)) send?.invoke(BlobRequest(hash))
-        return null
+        val wanted = hash ?: return null
+        shownCover?.let { (shown, bitmap) -> if (shown == wanted) return bitmap }
+        val file = blobs.file(wanted) ?: return null
+        return BitmapFactory.decodeFile(file.path)?.also { shownCover = wanted to it }
     }
 
     private fun release() {
@@ -262,6 +210,7 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
         published = null
         publishedExtras = null
         shownCover = null
+        blobs.retain(OWNER, emptySet())
         session?.release()
         session = null
     }
@@ -269,14 +218,12 @@ class PhoneMedia(private val context: Context, private val store: PhoneStore, pr
     companion object {
         private const val TAG = "PhoneMedia"
         private const val SESSION_TAG = "phone"
+        private const val OWNER = "media"
 
         /** The phone app's name, in the session's extras, for the launcher (its `Playback`). */
         private const val EXTRA_APP_NAME = "sh.hnet.watch.bridge.media.app"
 
         /** The link to the phone is gone, in the session's extras, for the launcher. */
         private const val EXTRA_AWAY = "sh.hnet.watch.bridge.media.away"
-        private const val COVERS_KEPT = 8
-        private const val MAX_COVER_PX = MediaLimits.COVER_PX * 2
-        private val HASH = Regex("[0-9a-f]{64}")
     }
 }

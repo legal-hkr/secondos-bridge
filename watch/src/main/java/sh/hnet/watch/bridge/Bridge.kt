@@ -51,9 +51,16 @@ class Bridge(internal val context: Context) {
     val store = PhoneStore(context)
     val keys = KeyVault(context)
     val launcherOptions = LauncherOptionsClient(context)
-    val notifications = PhoneNotifications(context, store)
+    val blobs = PhoneBlobs(context)
+    val notifications = PhoneNotifications(context, store, blobs)
     val dnd = WatchDnd(context, store)
-    val media = PhoneMedia(context, store, notifications::appIcon).also { media -> notifications.onIconKept = media::onIcon }
+    val media = PhoneMedia(context, store, blobs, notifications::appIcon).also { media ->
+        notifications.onIconKept = media::onIcon
+        blobs.onArrived = { hash ->
+            media.onBlob(hash)
+            notifications.onBlob(hash)
+        }
+    }
     private val peripheral = Peripheral(context, BridgeUuids.SERVICE, BridgeUuids.START, object : Peripheral.Listener {
         override fun startValue(psm: Int) = StartInfo(Versions.CORE, psm).encode()
         override fun onChannel(socket: BluetoothSocket) = accept(socket)
@@ -472,6 +479,7 @@ class Bridge(internal val context: Context) {
         pairingUi = LinkContract.PAIRING_NONE
         notifications.onForgotten()
         media.onForgotten()
+        blobs.onForgotten()
         changed()
         return address
     }

@@ -41,20 +41,27 @@ import java.security.MessageDigest
  *
  * Android allows a package 25 notifications: the watch shows the phone's newest [NotificationLimits.SHOWN].
  */
-class PhoneNotifications(private val context: Context, private val store: PhoneStore) {
+class PhoneNotifications(private val context: Context, private val store: PhoneStore, private val blobs: PhoneBlobs) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val icons = File(context.filesDir, "icons")
     private val handler = Handler(Looper.getMainLooper())
 
-    /** What is posted: the notification, and whether it went up with its icon. */
-    private class Shown(val notification: PhoneNotification, val withIcon: Boolean)
+    /** What is posted: the notification, whether it went up with its icon, and which of its pictures it went up with. */
+    private class Shown(val notification: PhoneNotification, val withIcon: Boolean, val pictures: Set<String>)
 
     // Everything below is guarded by this object: the session's thread, the main thread (dismissals, icons) and Settings' binder threads
     private val shown = HashMap<String, Shown>()
     private val asked = HashSet<String>()
     private val channels = HashSet<String>()
     private var send: ((Message) -> Unit)? = null
-    private var nextRepost = 0L
+
+    /**
+     * How fast the bridge posts, counted as Android counts it (`RateEstimator`: the time between posts, smoothed):
+     * Android drops, without a word, an update from a package that posts faster than five a second – and a session
+     * starts with a burst (review: the pictures' reposts right after it were lost).
+     */
+    private var postInterval = 1000.0
+    private var lastPost = 0L
 
     /** The actions sent to the phone, waiting for its answer: each holds its broadcast open for the launcher's result. */
     private val running = HashMap<Int, BroadcastReceiver.PendingResult>()
@@ -181,7 +188,12 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
             remove(oldest.key)
         }
         // The same again (the set at the start of a session): nothing to post, and Android counts every post against the bridge
-        if (known != null && known.notification == notification && known.withIcon == hasIcon(notification.iconHash)) return
+        if (known != null && known.notification == notification && known.withIcon == hasIcon(notification.iconHash) && known.pictures == kept(notification)) {
+            // What it still lacks is asked for again: the link may have gone before it came (review)
+            if (!known.withIcon) icon(notification.iconHash)
+            pictures(notification).forEach { blobs.file(it) }
+            return
+        }
         post(notification, silent)
     }
 
@@ -207,19 +219,49 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         asked.remove(icon.hash)
         onIconKept?.let { kept -> handler.post { kept(icon.hash) } }
         // One at a time, spaced: Android drops updates of a package that come faster than five a second
-        shown.values.filter { it.notification.iconHash == icon.hash && !it.withIcon }.forEach { waiting ->
-            val key = waiting.notification.key
-            val at = maxOf(SystemClock.uptimeMillis(), nextRepost)
-            nextRepost = at + REPOST_INTERVAL_MS
-            handler.postAtTime({ repost(key) }, at)
-        }
+        shown.values.filter { it.notification.iconHash == icon.hash && !it.withIcon }.forEach { repostLater(it.notification.key) }
     }
 
+    /** A picture asked for is there now ([PhoneBlobs]): the notifications waiting for it are shown again with it. */
+    @Synchronized
+    fun onBlob(hash: String) {
+        if (send == null) return
+        shown.values.filter { hash in pictures(it.notification) && hash !in it.pictures }.forEach { repostLater(it.notification.key) }
+    }
+
+    private fun repostLater(key: String) {
+        handler.post { repost(key) }
+    }
+
+    /** Shown again, without alerting, if it has more to show than it went up with – when Android will take the update. */
     @Synchronized
     private fun repost(key: String) {
         val waiting = shown[key] ?: return
-        if (!waiting.withIcon) post(waiting.notification, silent = true)
+        if (waiting.withIcon == hasIcon(waiting.notification.iconHash) && waiting.pictures == kept(waiting.notification)) return
+        // The smoothed time between posts, this one counted, must stay above the limit's
+        val wait = lastPost + ((MIN_POST_INTERVAL - 0.8 * postInterval) / 0.2 * 1000).toLong() - SystemClock.elapsedRealtime()
+        if (lastPost != 0L && wait > 0) {
+            handler.postDelayed({ repost(key) }, wait)
+            return
+        }
+        post(waiting.notification, silent = true)
     }
+
+    /** A post went to Android: counted as Android counts it. */
+    private fun counted() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastPost != 0L) postInterval = 0.8 * postInterval + 0.2 * maxOf((now - lastPost) / 1000.0, 0.0005)
+        lastPost = now
+    }
+
+    /** The pictures of what is shown stay on the watch ([PhoneBlobs.retain]). */
+    private fun retain() = blobs.retain(OWNER, shown.values.flatMapTo(HashSet()) { pictures(it.notification) })
+
+    /** The pictures [n] names: its own or its messages', and its avatar. */
+    private fun pictures(n: PhoneNotification): List<String> = listOfNotNull(n.pictureHash, n.avatarHash) + n.messages.mapNotNull { it.pictureHash }
+
+    /** Those of [n]'s pictures the watch has. */
+    private fun kept(n: PhoneNotification): Set<String> = pictures(n).filterTo(HashSet()) { blobs.has(it) }
 
     /** Dismissed on the watch (the notification's delete intent): the phone cancels its own. */
     @Synchronized
@@ -251,6 +293,7 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
 
     private fun remove(key: String) {
         shown.remove(key)
+        retain()
         // Canceled by its own app: no delete intent, so the phone isn't asked to dismiss what it removed itself
         manager.cancel(key, ID)
     }
@@ -259,21 +302,28 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
     private fun post(n: PhoneNotification, silent: Boolean) {
         try {
             val icon = icon(n.iconHash)
-            manager.notify(n.key, ID, build(n, icon, silent || (n.alertOnce && n.key in shown)))
-            shown[n.key] = Shown(n, withIcon = icon != null)
+            // Those the watch has; the others are asked for and the notification shown again when they come
+            val pictures = pictures(n).mapNotNull { hash -> blobs.file(hash)?.let { hash to it } }.toMap()
+            manager.notify(n.key, ID, build(n, icon, pictures, silent || (n.alertOnce && n.key in shown)))
+            counted()
+            shown[n.key] = Shown(n, withIcon = icon != null, pictures = pictures.keys)
+            retain()
         } catch (e: RuntimeException) {
             // The class only: a message could quote the notification
             Log.w(TAG, "Not shown: ${e.javaClass.simpleName}")
         }
     }
 
-    /** [quiet]: no sound or vibration for this post. */
-    private fun build(n: PhoneNotification, icon: Icon?, quiet: Boolean): Notification {
+    /** [pictures]: those of the notification's pictures the watch has, by hash. [quiet]: no sound or vibration for this post. */
+    private fun build(n: PhoneNotification, icon: Icon?, pictures: Map<String, File>, quiet: Boolean): Notification {
+        val avatar = n.avatarHash?.let(pictures::get)?.let { BitmapFactory.decodeFile(it.path) }
+        val picture = n.pictureHash?.let(pictures::get)?.let { BitmapFactory.decodeFile(it.path) }
         val channel = channel(n)
         val extras = Bundle().apply {
             putString(EXTRA_SUBSTITUTE_APP_NAME, n.appName)
             // For the launcher: which icon this is, without comparing pictures
             if (icon != null) putString(EXTRA_ICON_HASH, n.iconHash)
+            if (avatar != null) putString(EXTRA_AVATAR_HASH, n.avatarHash)
         }
         val builder = Notification.Builder(context, channel)
             .setSmallIcon(icon ?: Icon.createWithResource(context, R.drawable.ic_mobile))
@@ -288,6 +338,8 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
             .setVisibility(n.visibility.coerceIn(Notification.VISIBILITY_SECRET, Notification.VISIBILITY_PUBLIC))
             .addExtras(extras)
             .setDeleteIntent(dismissal(n.key))
+        // Whose it is: the large icon, as on the phone
+        if (avatar != null) builder.setLargeIcon(Icon.createWithBitmap(avatar))
         if (quiet) {
             // Android 11 has no "silent" for one post: a group's child that leaves the alert to its summary makes none,
             // the first time too (`NotificationManagerService.shouldMuteNotificationLocked`); and its changes none either
@@ -311,8 +363,15 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
             val style = Notification.MessagingStyle(Person.Builder().setName(context.getString(R.string.you)).build())
                 .setConversationTitle(n.conversationTitle)
                 .setGroupConversation(n.groupConversation)
-            n.messages.forEach { m -> style.addMessage(m.text, m.time, m.sender?.takeIf { it.isNotBlank() }?.let { Person.Builder().setName(it).build() }) }
+            n.messages.forEach { m ->
+                val message = Notification.MessagingStyle.Message(m.text, m.time, m.sender?.takeIf { it.isNotBlank() }?.let { Person.Builder().setName(it).build() })
+                // Its picture by address, Android's way for a message: the launcher reads it from the bridge ([BlobProvider])
+                m.pictureHash?.takeIf { it in pictures }?.let { message.setData(BlobProvider.TYPE, BlobProvider.uri(it)) }
+                style.addMessage(message)
+            }
             builder.style = style
+        } else if (picture != null) {
+            builder.style = Notification.BigPictureStyle().bigPicture(picture)
         } else if (n.bigText != null) {
             builder.style = Notification.BigTextStyle().bigText(n.bigText)
         }
@@ -414,12 +473,18 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         /** The small icon's hash, for the launcher (its `Notifications`). */
         private const val EXTRA_ICON_HASH = "sh.hnet.watch.bridge.icon"
 
+        /** The large icon's hash, for the launcher: which avatar this is, without comparing pictures. */
+        private const val EXTRA_AVATAR_HASH = "sh.hnet.watch.bridge.avatar"
+
         /** One id, the phone's key as the tag. */
         private const val ID = 1
 
         /** A dismissal made without the link is sent once it is back, if no older than this. */
         private const val DISMISSAL_KEPT_MS = 24 * 60 * 60_000L
-        private const val REPOST_INTERVAL_MS = 300L
+        private const val OWNER = "notifications"
+
+        /** Seconds between posts, smoothed, below which no update is sent: Android's limit is five a second (0.2 s). */
+        private const val MIN_POST_INTERVAL = 0.25
         private const val MAX_ICON_BYTES = 32 * 1024
         private const val MAX_ICON_PX = NotificationLimits.ICON_PX * 2
         private val HASH = Regex("[0-9a-f]{64}")

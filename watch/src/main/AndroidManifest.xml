@@ -50,6 +50,12 @@
             android:exported="false" />
 
         <provider
+            android:name=".BlobProvider"
+            android:authorities="sh.hnet.watch.bridge.blobs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
             android:name=".LinkProvider"
             android:authorities="sh.hnet.watch.bridge.link"
             android:exported="true"

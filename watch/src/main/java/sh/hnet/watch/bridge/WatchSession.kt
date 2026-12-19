@@ -109,6 +109,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
 
     /** And the media service (it names app icons as the notifications do, so only with them). */
     private var media = false
+    private var blobs = false
 
     /** What the notifications send: written by a coroutine of the session, so their callers (the main thread too) never wait for the link. */
     private val outbox = Channel<Message>(Channel.UNLIMITED)
@@ -161,8 +162,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                 is Agreement.Agreed -> {
                     bridge.mismatch = null
                     notifications = agreement.has(Service.NOTIFICATIONS)
-                    // Covers come as blobs: no media without them
-                    media = notifications && agreement.has(Service.MEDIA) && agreement.has(Service.BLOBS)
+                    // Pictures come as blobs: covers – no media without them –, and those of notifications
+                    blobs = notifications && agreement.has(Service.BLOBS)
+                    media = blobs && agreement.has(Service.MEDIA)
                 }
             }
             watchdog.cancel()
@@ -253,6 +255,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         if (notifications) {
             scope.launch(Dispatchers.IO) { for (message in outbox) if (!trySend(message)) bridge.notifications.onNotDelivered(message) }
             // Here, under the lock close() takes: never registered after it closed (review)
+            // Before who asks for pictures
+            if (blobs) bridge.blobs.onSessionUp(sendNotification)
             bridge.notifications.onSessionUp(sendNotification)
             // Do Not Disturb is part of the same service; a phone that doesn't share it ignores the state and sends none
             bridge.dnd.sync.onSessionUp(sendNotification)
@@ -316,7 +320,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is QuickReplies -> bridge.notifications.onQuickReplies(message.replies)
             is DndState -> bridge.dnd.sync.onRemote(message)
             is MediaState -> bridge.media.onState(message)
-            is BlobChunk -> bridge.media.onBlob(message)
+            is BlobChunk -> bridge.blobs.onChunk(message)
             else -> Unit
         }
         return true
@@ -446,6 +450,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         bridge.notifications.onSessionDown(sendNotification)
         bridge.dnd.sync.onSessionDown(sendNotification)
         bridge.media.onSessionDown(sendNotification)
+        bridge.blobs.onSessionDown(sendNotification)
         scope.cancel()
         // What the notifications handed over and the link never took
         outbox.close()

@@ -3,6 +3,7 @@ package sh.hnet.secondos.link
 import sh.hnet.secondos.protocol.wire.FaceLimits
 import sh.hnet.secondos.protocol.wire.FaceSchema
 import sh.hnet.secondos.protocol.wire.FaceStyle
+import sh.hnet.secondos.protocol.wire.KeptStyleSet
 import sh.hnet.secondos.protocol.wire.StyleKind
 import sh.hnet.secondos.protocol.wire.StyleSetting
 import sh.hnet.secondos.protocol.wire.StyleValue
@@ -12,6 +13,20 @@ import sh.hnet.secondos.protocol.wire.StyleValue
  * stored here –, and whether that was in the session that is up now.
  */
 data class WatchFaceStyle(val style: FaceStyle, val fresh: Boolean)
+
+/**
+ * The styles the watch keeps for its faces, as it last named them: the blob to ask for ([hash]; null when the watch
+ * can't say them), how many of this session's [sh.hnet.secondos.protocol.wire.SetKeptStyle] it has taken, and the
+ * token of the asking it last heard. Kept on the watch; here only for the moment a backup is made or restored.
+ */
+data class WatchKeptStyles(val hash: String?, val answered: Int, val token: Int)
+
+/**
+ * The kept styles as the watch sent them, when they are what they may be: each face once, no more faces than a watch
+ * has, each style one the link carries whole. Null otherwise – all of them or none: a backup that held some would,
+ * restored, take the others away (review).
+ */
+internal fun KeptStyleSet.checked(): KeptStyleSet? = takeIf { styles.size <= FaceLimits.FACES && styles.all { it.carried } && styles.distinctBy { it.id }.size == styles.size }
 
 private val HASH = Regex("[0-9a-f]{64}")
 

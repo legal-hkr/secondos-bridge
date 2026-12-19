@@ -4,14 +4,16 @@ import kotlinx.serialization.Serializable
 import sh.hnet.secondos.protocol.wire.FaceLimits
 import sh.hnet.secondos.protocol.wire.FacePhase
 import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.KeptStyle
+import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.OptionKeys
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.SetOption
 
 /**
  * The backup of the watch's settings (LOGIKA-5, D84–D86): every option the watch lets the phone change, by its key
- * and value – so an option added later is in the file without a change here –, and its faces: which is on the watch
- * and which its picker shows (faces SPEC §8). A file of its own, apart from the app's ([BackupFile]), told from it
+ * and value – so an option added later is in the file without a change here –, and its faces: which is on the watch,
+ * which its picker shows and the style the watch keeps for each (faces SPEC §8). A file of its own, apart from the app's ([BackupFile]), told from it
  * by [format]. Never what the watch only tells (its serial number, its addresses), nor what the phone can't set
  * (the PIN, Wi-Fi networks, paired devices), nor a face's picture. Pure Kotlin, unit-tested.
  */
@@ -50,12 +52,32 @@ data class WatchBackupOption(val key: String, val bool: Boolean? = null, val num
 /**
  * The watch's faces as a backup keeps them: which is on the watch and which its own picker shows, by the watch's own
  * names for them, with the names a person reads. Never their pictures.
+ *
+ * @param styles Whether the backup says what style the watch kept for each face ([WatchBackupFace.style]): a face
+ *   without one had none then, and is given none back. False in a backup made before the phone knew of styles, or of
+ *   a watch that doesn't tell them: such a backup says nothing of them, and restoring it leaves them as they are
  */
 @Serializable
-data class WatchBackupFaces(val current: String? = null, val faces: List<WatchBackupFace> = emptyList())
+data class WatchBackupFaces(val current: String? = null, val faces: List<WatchBackupFace> = emptyList(), val styles: Boolean = false)
 
+/** @param style The style the watch kept for the face – what a person has set in it, on the watch or from the phone; absent for a face nobody has changed. */
 @Serializable
-data class WatchBackupFace(val id: String, val name: String = "", val visible: Boolean = true)
+data class WatchBackupFace(val id: String, val name: String = "", val visible: Boolean = true, val style: List<WatchBackupValue>? = null)
+
+/** One setting of a face's style, as the face holds it: the value's bytes in hexadecimal. What they mean only the face says. */
+@Serializable
+data class WatchBackupValue(val setting: String, val value: String = "")
+
+/**
+ * What restoring a backup's styles of its faces to a watch comes to, worked out before anything is sent.
+ *
+ * @param set What to send: the faces the watch keeps another style for now, each with the one it is to keep (without
+ *   values: none)
+ * @param wanted The faces whose style the restore answers for – the backup has one for them, or the watch keeps one
+ *   the backup doesn't –, as the watch should keep them afterwards
+ * @param left What the backup has and this watch can't take, named as the options' keys are
+ */
+data class WatchStylesPlan(val set: List<KeptStyle>, val wanted: List<KeptStyle>, val left: List<String>)
 
 /**
  * What restoring a backup's faces to a watch comes to, worked out before anything is sent. The current face goes
@@ -182,9 +204,21 @@ object WatchBackup {
         now == null || want.bool != now.boolValue || want.number != now.numberValue || want.string != now.stringValue
     }.map { it.key }
 
-    /** The faces as a backup keeps them; null for a watch without any to tell of. */
-    fun faces(state: FacesState): WatchBackupFaces? =
-        if (state.faces.isEmpty()) null else WatchBackupFaces(state.current.takeIf { it.isNotEmpty() }, state.faces.map { WatchBackupFace(it.id, it.name, it.visible) })
+    /**
+     * The faces as a backup keeps them; null for a watch without any to tell of. [kept]: the styles the watch keeps
+     * for them, null when it didn't say – the backup then says nothing of styles.
+     */
+    fun faces(state: FacesState, kept: List<KeptStyle>? = null): WatchBackupFaces? {
+        if (state.faces.isEmpty()) return null
+        val styles = kept?.associateBy { it.id }
+        return WatchBackupFaces(
+            current = state.current.takeIf { it.isNotEmpty() },
+            faces = state.faces.map { face ->
+                WatchBackupFace(face.id, face.name, face.visible, styles?.get(face.id)?.values?.takeIf { it.isNotEmpty() }?.map { WatchBackupValue(it.setting, it.value) })
+            },
+            styles = styles != null,
+        )
+    }
 
     /**
      * What restoring [backup]'s faces to a watch that reports [now] takes ([now] null: a watch that says nothing of
@@ -239,14 +273,64 @@ object WatchBackup {
         return !(plan.wantedCurrent != null && now.current == plan.wantedCurrent && now.facePhase == FacePhase.STARTING)
     }
 
-    /** The restore in numbers: the options and the faces together, what the watch has as asked and what it doesn't. */
-    fun count(plan: WatchRestorePlan, faces: WatchFacesPlan, options: List<OptionValue>, facesNow: FacesState?): WatchRestoreCount {
+    /**
+     * What restoring [backup]'s styles of its faces takes, for a watch that reports the faces [now] and keeps the
+     * styles [kept] (either null: a watch that doesn't say – nothing of them can be restored). Only a backup that
+     * says what was kept has any ([WatchBackupFaces.styles]). A face the watch doesn't have is passed over, as its
+     * place in the picker is. For one it has, the backup's style takes the place of the watch's, and a face the
+     * backup has no style for is given none: the backup is the watch as it was then. A file is whatever someone put
+     * in it: a style the link doesn't carry whole isn't sent at all, and is left as not restored.
+     */
+    fun stylesPlan(backup: WatchBackupFaces?, now: FacesState?, kept: List<KeptStyle>?): WatchStylesPlan {
+        if (backup == null || !backup.styles) return WatchStylesPlan(emptyList(), emptyList(), emptyList())
+        val faces = backup.faces.asSequence().filter { faceId(it.id) }.distinctBy { it.id }.take(FaceLimits.FACES).toList()
+        if (now == null || kept == null) return WatchStylesPlan(emptyList(), emptyList(), listOfNotNull(FACE_STYLES.takeIf { faces.any { !it.style.isNullOrEmpty() } }))
+        val has = now.faces.associateBy { it.id }
+        val keeps = kept.associate { it.id to it.values.asMap() }
+        val set = ArrayList<KeptStyle>()
+        val wanted = ArrayList<KeptStyle>()
+        val left = ArrayList<String>()
+        for (face in faces) {
+            val there = has[face.id] ?: continue
+            val style = KeptStyle(face.id, face.style.orEmpty().map { KeptValue(it.setting, it.value) })
+            if (!style.carried) {
+                left += styleName(there.name, face.id)
+                continue
+            }
+            val keptNow = keeps[face.id].orEmpty()
+            // Nothing kept then, nothing kept now: nothing to answer for
+            if (style.values.isEmpty() && keptNow.isEmpty()) continue
+            wanted += style
+            if (style.values.asMap() != keptNow) set += style
+        }
+        return WatchStylesPlan(set, wanted, left)
+    }
+
+    /**
+     * What of [plan] the watch doesn't keep as asked, by the name the watch gives the face. [kept]: the styles it
+     * keeps now; null when it didn't say after the last one was sent – what was to change then isn't known to have,
+     * what was as asked before still is.
+     */
+    fun stylesMissing(plan: WatchStylesPlan, kept: List<KeptStyle>?, now: FacesState?): List<String> {
+        val keeps = kept?.associate { it.id to it.values.asMap() }
+        return plan.wanted
+            .filter { want -> if (keeps == null) plan.set.any { it.id == want.id } else keeps[want.id].orEmpty() != want.values.asMap() }
+            .map { want -> styleName(now?.faces?.firstOrNull { it.id == want.id }?.name.orEmpty(), want.id) }
+    }
+
+    private fun List<KeptValue>.asMap(): Map<String, String> = associate { it.setting to it.value }
+
+    private fun styleName(name: String, id: String) = "$FACE_STYLE (${name.filterNot(Char::isISOControl).ifEmpty { id }})"
+
+    /** The restore in numbers: the options, the faces and their styles together, what the watch has as asked and what it doesn't. */
+    fun count(plan: WatchRestorePlan, faces: WatchFacesPlan, styles: WatchStylesPlan, options: List<OptionValue>, facesNow: FacesState?, kept: List<KeptStyle>?): WatchRestoreCount {
         val missing = missing(plan.wanted, options)
         val missingFaces = facesMissing(faces, facesNow)
+        val missingStyles = stylesMissing(styles, kept, facesNow)
         return WatchRestoreCount(
-            restored = plan.wanted.size - missing.size + faces.wanted - missingFaces.size,
-            total = plan.wanted.size + plan.left.size + faces.wanted + faces.left.size,
-            left = plan.left + missing + faces.left + missingFaces,
+            restored = plan.wanted.size - missing.size + faces.wanted - missingFaces.size + styles.wanted.size - missingStyles.size,
+            total = plan.wanted.size + plan.left.size + faces.wanted + faces.left.size + styles.wanted.size + styles.left.size,
+            left = plan.left + missing + faces.left + missingFaces + styles.left + missingStyles,
         )
     }
 
@@ -255,6 +339,8 @@ object WatchBackup {
     /** How the faces are named among what wasn't restored, beside the options' keys. */
     const val FACE_CURRENT = "face_current"
     const val FACES_VISIBLE = "faces_visible"
+    const val FACE_STYLE = "face_style"
+    const val FACE_STYLES = "face_styles"
 
     private val KEY = Regex("[a-z][a-z0-9_]{0,63}")
     private val ID = Regex("[0-9a-f]{8,64}")

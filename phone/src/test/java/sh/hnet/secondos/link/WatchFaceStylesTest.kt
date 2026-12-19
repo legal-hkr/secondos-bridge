@@ -1,10 +1,14 @@
 package sh.hnet.secondos.link
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import sh.hnet.secondos.protocol.wire.FaceLimits
 import sh.hnet.secondos.protocol.wire.FaceSchema
 import sh.hnet.secondos.protocol.wire.FaceStyle
+import sh.hnet.secondos.protocol.wire.KeptStyle
+import sh.hnet.secondos.protocol.wire.KeptStyleSet
+import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.StyleKind
 import sh.hnet.secondos.protocol.wire.StyleOption
 import sh.hnet.secondos.protocol.wire.StyleSetting
@@ -75,6 +79,18 @@ class WatchFaceStylesTest {
         assertEquals(listOf("background" to 0, "direction" to 1, "strength" to 2, "hands" to 0, "tint" to 1), shown("background" to "gradient", "direction" to "down", "hands" to "a"))
         // A child of a parent that isn't shown isn't shown, whatever its own parent's value says
         assertEquals(listOf("background" to 0, "hands" to 0), shown("background" to "plain", "direction" to "down", "hands" to "c"))
+    }
+
+    @Test fun keptStylesAreHeldToWhatTheyMayBe() {
+        val good = KeptStyle("a", listOf(KeptValue("color", "31"), KeptValue("seconds", "01")))
+        assertEquals(KeptStyleSet(listOf(good, KeptStyle("b"))), KeptStyleSet(listOf(good, KeptStyle("b"))).checked())
+        assertEquals(KeptStyleSet(), KeptStyleSet().checked())
+        // All of them or none: a style the link doesn't carry whole, a face twice, a face without an id, more faces than a watch has
+        assertNull(KeptStyleSet(listOf(good, KeptStyle("b", listOf(KeptValue("color", "XY"))))).checked())
+        assertNull(KeptStyleSet(listOf(good, KeptStyle("a"))).checked())
+        assertNull(KeptStyleSet(listOf(good, KeptStyle(""))).checked())
+        assertNull(KeptStyleSet(List(FaceLimits.FACES + 1) { KeptStyle("f$it") }).checked())
+        assertEquals(FaceLimits.FACES, KeptStyleSet(List(FaceLimits.FACES) { KeptStyle("f$it") }).checked()!!.styles.size)
     }
 
     @Test fun aCombinationHasOneNameWhateverItsOrder() {

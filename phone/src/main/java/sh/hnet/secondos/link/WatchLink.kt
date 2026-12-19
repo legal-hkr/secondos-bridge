@@ -73,6 +73,9 @@ import sh.hnet.secondos.protocol.wire.FacePreview
 import sh.hnet.secondos.protocol.wire.FacePreviewRequest
 import sh.hnet.secondos.protocol.wire.FaceStyle
 import sh.hnet.secondos.protocol.wire.FaceStyleRequest
+import sh.hnet.secondos.protocol.wire.KeptStyles
+import sh.hnet.secondos.protocol.wire.KeptStylesRequest
+import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
@@ -89,6 +92,7 @@ import sh.hnet.secondos.protocol.wire.RefusalReason
 import sh.hnet.secondos.protocol.wire.Service
 import sh.hnet.secondos.protocol.wire.SetFace
 import sh.hnet.secondos.protocol.wire.SetFaceStyle
+import sh.hnet.secondos.protocol.wire.SetKeptStyle
 import sh.hnet.secondos.protocol.wire.SetFaceVisible
 import sh.hnet.secondos.protocol.wire.SetOption
 import sh.hnet.secondos.protocol.wire.StyleValue
@@ -200,6 +204,17 @@ class WatchLink(
     /** Whether the watch takes editing of its faces from the phone (a SecondOS from before it speaks of faces without it), as its last session agreed. */
     val facesEdited: StateFlow<Boolean> = _facesEdited.asStateFlow()
 
+    private val _faceStylesKept = MutableStateFlow(false)
+
+    /** Whether the watch tells, and takes, the styles it keeps for its faces – for a backup of the watch; a SecondOS from before doesn't –, as its last session agreed. */
+    val faceStylesKept: StateFlow<Boolean> = _faceStylesKept.asStateFlow()
+
+    private val _keptStyles = MutableStateFlow<WatchKeptStyles?>(null)
+
+    /** The styles the watch keeps for its faces, as it last named them in this session ([askKeptStyles], [setKeptStyle]); null until it has. */
+    val keptStyles: StateFlow<WatchKeptStyles?> = _keptStyles.asStateFlow()
+    private val keptTokens = AtomicInteger()
+
     /** The choices among the faces, leaving in the order they were made: one after another, they must not pass each other (review). */
     private val facesOut = Channel<FaceRequest>(Channel.UNLIMITED)
 
@@ -228,6 +243,8 @@ class WatchLink(
         _optionsReport.update { it.copy(fresh = false) }
         _faces.update { it?.copy(fresh = false) }
         _faceStyle.update { it?.copy(fresh = false) }
+        // Counted by the session: whoever wants them asks again
+        _keptStyles.value = null
     }
 
     /** Which report [options] came with, and when: a row that keeps a value of its own goes back to the watch's with each. */
@@ -484,6 +501,7 @@ class WatchLink(
                 is Agreement.Agreed -> {
                     _facesSpoken.value = agreement.has(Service.FACES)
                     _facesEdited.value = (agreement.services[Service.FACES.id] ?: 0) >= 2
+                    _faceStylesKept.value = (agreement.services[Service.FACES.id] ?: 0) >= 3
                 }
             }
             onAuthenticated()
@@ -561,6 +579,7 @@ class WatchLink(
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
             is FacesState -> _faces.value = WatchFaces(message.checked(), fresh = true)
             is FaceStyle -> _faceStyle.value = WatchFaceStyle(message.checked(), fresh = true)
+            is KeptStyles -> _keptStyles.value = WatchKeptStyles(message.hash?.takeIf { HASH.matches(it) }, message.answered.coerceAtLeast(0), message.token)
             is FacePreview -> _facePreviews.update { known ->
                 val hash = message.pictureHash?.takeIf { HASH.matches(it) }
                 (known + (message.token to hash)).let { all -> if (all.size > PREVIEWS_KEPT) all.entries.drop(all.size - PREVIEWS_KEPT).associate { it.toPair() } else all }
@@ -644,6 +663,29 @@ class WatchLink(
         return number
     }
 
+    /**
+     * Asks the watch for the styles it keeps for its faces, for a backup of the watch; [keptStyles] answers under the
+     * token given here (or a later one: what the watch says then is no older). Null without a session.
+     */
+    fun askKeptStyles(): Int? {
+        val current = session ?: return null
+        val token = keptTokens.incrementAndGet()
+        facesOut.trySend(FaceRequest(current, KeptStylesRequest(token)))
+        return token
+    }
+
+    /**
+     * Gives the watch the style to keep for a face, as a backup has it ([values] empty: none); the watch answers with
+     * the styles it keeps then. The number of this among the session's ([KeptStyles.answered] says when it is
+     * answered), or null without a session.
+     */
+    fun setKeptStyle(id: String, values: List<KeptValue>): Int? {
+        val current = session ?: return null
+        val number = current.keptAsked.incrementAndGet()
+        facesOut.trySend(FaceRequest(current, SetKeptStyle(id, values)))
+        return number
+    }
+
     /** Asks the watch for a picture of the face with [values] in place of its own, nothing applied; the token [facePreviews] answers under, or null without a session. */
     fun previewFace(id: String, values: List<StyleValue>): Int? {
         val current = session ?: return null
@@ -700,6 +742,8 @@ class WatchLink(
         _facePreviews.value = emptyMap()
         _facesSpoken.value = null
         _facesEdited.value = false
+        _faceStylesKept.value = false
+        _keptStyles.value = null
         blobs.clear()
         pictures.clear()
         _timeStatus.value = null
@@ -785,6 +829,9 @@ class WatchLink(
 
         /** And how many changes of a face's settings. */
         val stylesAsked = AtomicInteger()
+
+        /** The styles given for the watch to keep in this session, counted as the watch counts them ([KeptStyles.answered]). */
+        val keptAsked = AtomicInteger()
         private var receivers = emptyList<BroadcastReceiver>()
         private var lastBattery: Pair<Int?, Boolean>? = null
 

@@ -1,5 +1,6 @@
 package sh.hnet.secondos.backup
 
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -9,6 +10,8 @@ import org.junit.Test
 import sh.hnet.secondos.protocol.wire.FaceLimits
 import sh.hnet.secondos.protocol.wire.FacePhase
 import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.KeptStyle
+import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.OptionKeys
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.WatchFace
@@ -357,12 +360,135 @@ class BackupTest {
         )
         val plan = WatchBackup.plan(file, options)
         val faces = WatchBackup.facesPlan(file.faces, watchFaces)
+        // A backup that says nothing of styles has none to count
+        val styles = WatchBackup.stylesPlan(file.faces, watchFaces, emptyList())
         // Nothing taken yet: wrist_raise and b's place in the picker are not as asked; the unknown option and the missing current face are left
-        val before = WatchBackup.count(plan, faces, options, watchFaces)
+        val before = WatchBackup.count(plan, faces, styles, options, watchFaces, emptyList())
         assertEquals(WatchRestoreCount(restored = 2, total = 6, left = listOf("unknown_here", "wrist_raise", "face_current", "faces_visible (B)")), before)
-        val after = WatchBackup.count(plan, faces, listOf(OptionValue("wrist_raise", boolValue = false), OptionValue("tap_to_wake", boolValue = true)), watchFaces.copy(faces = watchFaces.faces.map { it.copy(visible = true) }))
+        val after = WatchBackup.count(plan, faces, styles, listOf(OptionValue("wrist_raise", boolValue = false), OptionValue("tap_to_wake", boolValue = true)), watchFaces.copy(faces = watchFaces.faces.map { it.copy(visible = true) }), emptyList())
         assertEquals(WatchRestoreCount(restored = 4, total = 6, left = listOf("unknown_here", "face_current")), after)
         assertEquals(before.total - before.restored, before.left.size)
+    }
+
+    private fun kept(id: String, vararg values: Pair<String, String>) = KeptStyle(id, values.map { KeptValue(it.first, it.second) })
+
+    private fun styled(id: String, name: String, vararg values: Pair<String, String>) = WatchBackupFace(id, name, true, values.map { WatchBackupValue(it.first, it.second) }.takeIf { it.isNotEmpty() })
+
+    @Test fun theFacesStylesAreKeptAsTheWatchHoldsThem() {
+        // The watch keeps a style for a; none for b; one without a value is none
+        val backup = WatchBackup.faces(watchFaces, listOf(kept("a", "color" to "31", "seconds" to "01"), kept("own")))!!
+        assertTrue(backup.styles)
+        assertEquals(listOf(WatchBackupValue("color", "31"), WatchBackupValue("seconds", "01")), backup.faces.first { it.id == "a" }.style)
+        assertNull(backup.faces.first { it.id == "b" }.style)
+        assertNull(backup.faces.first { it.id == "own" }.style)
+        // A watch that didn't say what it keeps: the backup says nothing of styles
+        assertEquals(false, WatchBackup.faces(watchFaces)!!.styles)
+        assertEquals(false, WatchBackup.faces(watchFaces, null)!!.styles)
+        assertTrue(WatchBackup.faces(watchFaces, emptyList())!!.styles)
+    }
+
+    @Test fun restoringStylesSendsOnlyWhatTheWatchKeepsOtherwise() {
+        val backup = WatchBackupFaces("a", listOf(styled("a", "A", "color" to "31"), styled("b", "B"), styled("own", "SecondOS")), styles = true)
+        // a is kept in another color, b has a style the backup doesn't: both change; the watch's own face has none then or now
+        val plan = WatchBackup.stylesPlan(backup, watchFaces, listOf(kept("a", "color" to "32"), kept("b", "hands" to "01")))
+        assertEquals(listOf(kept("a", "color" to "31"), kept("b")), plan.set)
+        assertEquals(listOf(kept("a", "color" to "31"), kept("b")), plan.wanted)
+        assertEquals(emptyList<String>(), plan.left)
+        // As asked already, in whatever order the watch lists the values: nothing to send, and still answered for
+        val two = WatchBackupFaces("a", listOf(styled("a", "A", "color" to "31", "seconds" to "01")), styles = true)
+        val same = WatchBackup.stylesPlan(two, watchFaces, listOf(kept("a", "seconds" to "01", "color" to "31")))
+        assertEquals(emptyList<KeptStyle>(), same.set)
+        assertEquals(1, same.wanted.size)
+        // A setting more on the watch than in the backup is another style
+        assertEquals(1, WatchBackup.stylesPlan(two, watchFaces, listOf(kept("a", "seconds" to "01", "color" to "31", "hands" to "02"))).set.size)
+    }
+
+    @Test fun aBackupThatSaysNothingOfStylesLeavesThemAsTheyAre() {
+        // An older file, or one of a watch that didn't tell: whatever its faces hold, and whatever the watch keeps
+        val backup = WatchBackupFaces("a", listOf(styled("a", "A", "color" to "31"), styled("b", "B")))
+        val plan = WatchBackup.stylesPlan(backup, watchFaces, listOf(kept("b", "hands" to "01")))
+        assertEquals(WatchStylesPlan(emptyList(), emptyList(), emptyList()), plan)
+        assertEquals(WatchStylesPlan(emptyList(), emptyList(), emptyList()), WatchBackup.stylesPlan(null, watchFaces, emptyList()))
+    }
+
+    @Test fun aFaceTheWatchLacksHasNoStyleToRestore() {
+        val backup = WatchBackupFaces("a", listOf(styled("gone", "Gone", "color" to "31"), styled("a", "A", "color" to "31")), styles = true)
+        val plan = WatchBackup.stylesPlan(backup, watchFaces, emptyList())
+        assertEquals(listOf(kept("a", "color" to "31")), plan.set)
+        assertEquals(emptyList<String>(), plan.left)
+    }
+
+    @Test fun aWatchThatDoesNotTellItsStylesRestoresNone() {
+        val backup = WatchBackupFaces("a", listOf(styled("a", "A", "color" to "31"), styled("b", "B")), styles = true)
+        // A SecondOS from before, or no answer in time: the styles of the backup are left, once
+        assertEquals(WatchStylesPlan(emptyList(), emptyList(), listOf("face_styles")), WatchBackup.stylesPlan(backup, watchFaces, null))
+        assertEquals(WatchStylesPlan(emptyList(), emptyList(), listOf("face_styles")), WatchBackup.stylesPlan(backup, null, emptyList()))
+        // A backup whose faces had none: nothing is lost, nothing is claimed
+        val none = WatchBackupFaces("a", listOf(styled("a", "A"), styled("b", "B")), styles = true)
+        assertEquals(emptyList<String>(), WatchBackup.stylesPlan(none, watchFaces, null).left)
+    }
+
+    @Test fun aStyleTheLinkDoesNotCarryWholeIsNotSentInPart() {
+        // A file is whatever someone put in it: a value that isn't bytes written out, a setting twice
+        val backup = WatchBackupFaces(
+            "a",
+            listOf(
+                WatchBackupFace("a", "A", true, listOf(WatchBackupValue("color", "31"), WatchBackupValue("hands", "XY"))),
+                WatchBackupFace("b", "", true, listOf(WatchBackupValue("color", "31"), WatchBackupValue("color", "32"))),
+            ),
+            styles = true,
+        )
+        val plan = WatchBackup.stylesPlan(backup, watchFaces, emptyList())
+        assertEquals(emptyList<KeptStyle>(), plan.set)
+        assertEquals(emptyList<KeptStyle>(), plan.wanted)
+        // Named as the watch names the face, not as the file does
+        assertEquals(listOf("face_style (A)", "face_style (B)"), plan.left)
+    }
+
+    @Test fun whatTheWatchDidNotKeepOfTheStylesIsNamed() {
+        val backup = WatchBackupFaces("a", listOf(styled("a", "A", "color" to "31"), styled("b", "B", "hands" to "01"), styled("own", "SecondOS", "x" to "01")), styles = true)
+        val plan = WatchBackup.stylesPlan(backup, watchFaces, listOf(kept("b", "hands" to "01")))
+        assertEquals(listOf("a", "own"), plan.set.map { it.id })
+        // The watch took a's and not its own face's, which has no style to keep
+        assertEquals(listOf("face_style (SecondOS)"), WatchBackup.stylesMissing(plan, listOf(kept("a", "color" to "31"), kept("b", "hands" to "01")), watchFaces))
+        // It didn't say what it keeps afterwards: what was sent isn't known to be kept, what was as asked before is
+        assertEquals(listOf("face_style (A)", "face_style (SecondOS)"), WatchBackup.stylesMissing(plan, null, watchFaces))
+        // The faces are gone from what the watch says: named by their ids
+        assertEquals(listOf("face_style (a)", "face_style (own)"), WatchBackup.stylesMissing(plan, null, null))
+        assertEquals(emptyList<String>(), WatchBackup.stylesMissing(plan, listOf(kept("a", "color" to "31"), kept("b", "hands" to "01"), kept("own", "x" to "01")), watchFaces))
+    }
+
+    @Test fun theStylesAreCountedWithTheRest() {
+        val file = watch.copy(
+            options = listOf(WatchBackupOption("wrist_raise", bool = true)),
+            faces = WatchBackupFaces("a", listOf(styled("a", "A", "color" to "31"), styled("b", "B", "hands" to "zz"), styled("own", "SecondOS")), styles = true),
+        )
+        val options = listOf(OptionValue("wrist_raise", boolValue = true))
+        val plan = WatchBackup.plan(file, options)
+        val faces = WatchBackup.facesPlan(file.faces, watchFaces)
+        val before = listOf(kept("a", "color" to "32"))
+        val styles = WatchBackup.stylesPlan(file.faces, watchFaces, before)
+        // The option, the current face, three places in the picker (b's isn't as asked); a's style to change, b's not one the link carries
+        val start = WatchBackup.count(plan, faces, styles, options, watchFaces, before)
+        assertEquals(WatchRestoreCount(restored = 4, total = 7, left = listOf("faces_visible (B)", "face_style (B)", "face_style (A)")), start)
+        val end = WatchBackup.count(plan, faces, styles, options, watchFaces.copy(faces = watchFaces.faces.map { it.copy(visible = true) }), listOf(kept("a", "color" to "31")))
+        assertEquals(WatchRestoreCount(restored = 6, total = 7, left = listOf("face_style (B)")), end)
+    }
+
+    @Test fun theStylesAreWrittenUnderTheseNames() {
+        val text = Backup.encode(watch.copy(faces = WatchBackup.faces(watchFaces, listOf(kept("a", "color" to "31")))))
+        val faces = Backup.json.parseToJsonElement(text).jsonObject.getValue("faces").jsonObject
+        assertEquals("true", faces.getValue("styles").toString())
+        assertEquals("""{"id":"a","name":"A","visible":true,"style":[{"setting":"color","value":"31"}]}""", faces.getValue("faces").jsonArray.first().toString())
+        assertEquals("""{"id":"b","name":"B","visible":false}""", faces.getValue("faces").jsonArray[1].toString())
+        // Read back as written
+        val read = (Backup.check(text) as BackupCheck.Watch).backup
+        assertEquals(WatchBackup.faces(watchFaces, listOf(kept("a", "color" to "31"))), read.faces)
+        // A file from before the styles reads as saying nothing of them
+        val root = Backup.json.parseToJsonElement(text).jsonObject
+        val before = JsonObject(root + ("faces" to JsonObject(root.getValue("faces").jsonObject - "styles")))
+        val older = (Backup.check(before.toString()) as BackupCheck.Watch).backup
+        assertEquals(false, older.faces!!.styles)
     }
 
     @Test fun theFacesAreWrittenUnderTheseNames() {

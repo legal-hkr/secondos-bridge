@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
@@ -25,12 +27,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import sh.hnet.secondos.BuildConfig
 import sh.hnet.secondos.link.LinkState
+import sh.hnet.secondos.link.WatchKeptStyles
 import sh.hnet.secondos.link.WatchLink
 import sh.hnet.secondos.link.WatchRecord
+import sh.hnet.secondos.link.checked
 import sh.hnet.secondos.notifications.AppChoices
 import sh.hnet.secondos.notifications.QuickReplyRules
 import sh.hnet.secondos.notifications.QuickReplyStore
 import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.KeptStyle
+import sh.hnet.secondos.protocol.wire.KeptStyleSet
 import java.io.IOException
 import java.time.Instant
 
@@ -111,6 +117,29 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     }
 
     /**
+     * The styles the watch keeps for its faces, as it says now – asked for here: they are for a backup, not followed.
+     * Null for a watch that doesn't tell them (a SecondOS from before), or didn't in time.
+     */
+    private suspend fun keptStylesNow(): List<KeptStyle>? {
+        if (!link.faceStylesKept.value) return null
+        val token = link.askKeptStyles() ?: return null
+        return keptStyles(READY_WAIT_MS) { it.token >= token }
+    }
+
+    /**
+     * The styles the watch keeps for its faces once it has named them as [until] wants, fetched: named, they are a
+     * blob to ask for. Null when it didn't within [waitMs], couldn't say them, or the link went.
+     */
+    private suspend fun keptStyles(waitMs: Long, until: (WatchKeptStyles) -> Boolean): List<KeptStyle>? = withTimeoutOrNull(waitMs) {
+        val (state, heard) = combine(link.state, link.keptStyles) { state, kept -> state to kept }.first { (state, kept) -> state != LinkState.Connected || (kept != null && until(kept)) }
+        if (state != LinkState.Connected) return@withTimeoutOrNull null
+        val hash = heard?.hash ?: return@withTimeoutOrNull null
+        link.blobs.want(hash)
+        val bytes = link.blobs.arrivals.mapNotNull { link.blobs.get(hash) }.first()
+        KeptStyleSet.decode(bytes)?.checked()?.styles
+    }
+
+    /**
      * The watch's settings to a file (LOGIKA-5, D84–D85), as the connected watch reports them now. Without the watch
      * or with nothing to keep, no file: the one the picker made isn't left behind empty, and a backup of nothing
      * would look whole (as the family's data backups).
@@ -119,7 +148,7 @@ class BackupManager(private val context: Context, private val choices: AppChoice
         val ready = watchReady()
         val options = if (ready) WatchBackup.snapshot(link.options.value) else emptyList()
         // Taken with the options, as the watch says now: not later, when the file is being written (review)
-        val faces = if (ready) facesNow()?.let(WatchBackup::faces) else null
+        val faces = if (ready) facesNow()?.let { state -> WatchBackup.faces(state, keptStylesNow()) } else null
         val watch = link.record.value
         if (options.isEmpty() || watch == null) {
             withContext(Dispatchers.IO) { removeDocument(uri) }
@@ -165,7 +194,7 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     }
 
     /**
-     * Sets the connected watch's options and faces as [backup] has them (D86; faces SPEC §8): each one this watch has
+     * Sets the connected watch's options, faces and the faces' styles as [backup] has them (D86; faces SPEC §8): each one this watch has
      * and takes, the others left and named. One restore at a time, and to its end whatever becomes of the screen that asked – a recreated
      * page (dark theme, font size) must not leave the watch with the brightness mode changed and its level not
      * (review).
@@ -184,8 +213,14 @@ class BackupManager(private val context: Context, private val choices: AppChoice
     private suspend fun restoreNow(backup: WatchBackupFile): WatchRestored {
         if (!watchReady()) return WatchRestored.NotConnected
         val plan = WatchBackup.plan(backup, link.options.value)
-        val faces = WatchBackup.facesPlan(backup.faces, facesNow())
-        if (plan.wanted.isEmpty() && plan.left.isEmpty() && faces.wanted == 0 && faces.left.isEmpty()) return WatchRestored.Nothing
+        val facesBefore = facesNow()
+        val faces = WatchBackup.facesPlan(backup.faces, facesBefore)
+        // The styles the watch keeps now, asked for only when the backup has any to say
+        val keptBefore = if (backup.faces?.styles == true && facesBefore != null) keptStylesNow() else null
+        // Not said because the link went meanwhile: that is no watch to restore to, not a watch that doesn't tell them (review)
+        if (link.state.value != LinkState.Connected) return WatchRestored.NotConnected
+        val styles = WatchBackup.stylesPlan(backup.faces, facesBefore, keptBefore)
+        if (plan.wanted.isEmpty() && plan.left.isEmpty() && faces.wanted == 0 && faces.left.isEmpty() && styles.wanted.isEmpty() && styles.left.isEmpty()) return WatchRestored.Nothing
         if (plan.changes.isNotEmpty()) {
             val before = link.optionsReport.value.number
             if (!link.setOptions(plan.changes)) return WatchRestored.NotConnected
@@ -226,8 +261,23 @@ class BackupManager(private val context: Context, private val choices: AppChoice
                 } ?: break
             }
         }
-        val count = WatchBackup.count(plan, faces, link.options.value, link.faces.value?.state)
-        if (count.left.size > plan.left.size + faces.left.size && link.state.value != LinkState.Connected) return WatchRestored.ConnectionLost
+        // The faces' styles last, with the face that is to be on the watch on it: that one takes its style at once,
+        // the others have theirs kept for when they are next chosen. The watch counts the styles it was given, and
+        // names what it keeps after each: what it keeps once it has counted the last is its word on them
+        var keptAfter = keptBefore
+        if (styles.set.isNotEmpty()) {
+            var last = 0
+            for (style in styles.set) last = link.setKeptStyle(style.id, style.values) ?: return if (plan.changes.isEmpty() && asked == null && last == 0) WatchRestored.NotConnected else WatchRestored.ConnectionLost
+            keptAfter = keptStyles(RESTORE_WAIT_MS) { it.answered >= last }
+            // A face slow to take its style – it had only just started – has it a moment after the watch answered
+            // that it doesn't: what isn't kept as asked is asked about once more (review)
+            if (link.state.value == LinkState.Connected && WatchBackup.stylesMissing(styles, keptAfter, link.faces.value?.state).isNotEmpty()) {
+                delay(RESTORE_QUIET_MS)
+                keptStylesNow()?.let { keptAfter = it }
+            }
+        }
+        val count = WatchBackup.count(plan, faces, styles, link.options.value, link.faces.value?.state, keptAfter)
+        if (count.left.size > plan.left.size + faces.left.size + styles.left.size && link.state.value != LinkState.Connected) return WatchRestored.ConnectionLost
         return WatchRestored.Done(count.restored, count.total, count.left)
     }
 

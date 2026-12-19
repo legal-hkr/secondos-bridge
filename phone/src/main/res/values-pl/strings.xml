@@ -268,4 +268,7 @@
     <string name="error_app_backup_in_watch"><![CDATA[Plik <b>%s</b> to kopia ustawień aplikacji. Przywróć ją w Ustawieniach › Kopia zapasowa.]]></string>
     <string name="msg_restore_watch_other"><![CDATA[To kopia innego zegarka: <b>%s</b>.]]></string>
     <string name="msg_restore_watch_other_unnamed">To kopia innego zegarka.</string>
+    <string name="watch_button_top">Górny przycisk</string>
+    <string name="watch_button_bottom">Dolny przycisk</string>
+    <string name="value_none">Brak</string>
 </resources>

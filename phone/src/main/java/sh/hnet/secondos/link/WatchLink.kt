@@ -61,6 +61,7 @@ import sh.hnet.secondos.protocol.wire.GoodbyeReason
 import sh.hnet.secondos.media.MediaRelay
 import sh.hnet.secondos.notifications.NotificationRelay
 import sh.hnet.secondos.notifications.PhoneDnd
+import sh.hnet.secondos.protocol.wire.BlobChunk
 import sh.hnet.secondos.protocol.wire.BlobRequest
 import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.MediaCommand
@@ -155,6 +156,20 @@ class WatchLink(
     val options: StateFlow<List<OptionValue>> = _options.asStateFlow()
 
     private val _optionsReport = MutableStateFlow(OptionsReport(0, 0))
+
+    /** What the watch sends when asked: its options' lists of choices and their pictures. */
+    val blobs = WatchBlobs { hash ->
+        val current = session ?: return@WatchBlobs
+        scope.launch {
+            try {
+                current.send(BlobRequest(hash))
+            } catch (e: IOException) {
+                // The link is going: asked again with the next session
+            } catch (_: CryptoFailure) {
+                // The session closed meanwhile
+            }
+        }
+    }
 
     /** A session began or ended: what [options] holds is no longer, or not yet, what the watch says now. */
     private fun optionsStale() = _optionsReport.update { it.copy(fresh = false) }
@@ -377,6 +392,7 @@ class WatchLink(
         val current = Session(secure)
         session = current
         optionsStale()
+        blobs.onSession()
         onStarted()
         try {
             val local = localHello()
@@ -465,6 +481,7 @@ class WatchLink(
             is MediaWanted -> media.onWanted(message.wanted, session.sendMessage)
             is MediaCommand -> media.onCommand(message)
             is BlobRequest -> media.onBlobRequested(message.hash, session.sendMessage)
+            is BlobChunk -> blobs.onChunk(message)
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
@@ -554,6 +571,7 @@ class WatchLink(
         refusedHint = false
         _watchDevice.value = null
         _options.value = emptyList()
+        blobs.clear()
         _timeStatus.value = null
         _state.value = LinkState.NoWatch
     }

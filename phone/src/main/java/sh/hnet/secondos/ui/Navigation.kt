@@ -21,6 +21,9 @@ sealed interface Screen : NavKey {
     @Serializable data object Replies : Screen
     @Serializable data object WatchSettings : Screen
     @Serializable data class WatchSettingsPage(val page: WatchPage) : Screen
+
+    /** Choosing one of an option's many choices (a button's app), by the option's key. */
+    @Serializable data class WatchChoice(val key: String) : Screen
     @Serializable data object Language : Screen
     @Serializable data object Backup : Screen
     @Serializable data object Reset : Screen

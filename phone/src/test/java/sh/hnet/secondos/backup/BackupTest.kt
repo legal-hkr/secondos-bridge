@@ -190,7 +190,7 @@ class BackupTest {
     @Test fun everyKeyOfTheLinkCanBeKept() {
         // What a backup writes it must read back: the keys' form is checked on both sides
         val keys = listOf(
-            OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW, OptionKeys.BRIGHTNESS_AUTO, OptionKeys.BRIGHTNESS, OptionKeys.TIMEOUT,
+            OptionKeys.BUTTON_TOP, OptionKeys.BUTTON_BOTTOM, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW, OptionKeys.BRIGHTNESS_AUTO, OptionKeys.BRIGHTNESS, OptionKeys.TIMEOUT,
             OptionKeys.FONT_SIZE, OptionKeys.VIBRATION_NOTIFICATIONS, OptionKeys.VIBRATION_TOUCH, OptionKeys.BATTERY_SAVER_AUTO, OptionKeys.BATTERY_SAVER_OFF_CHARGED,
             OptionKeys.LOCATION, OptionKeys.LANGUAGE, OptionKeys.TIME_FORMAT, OptionKeys.WATCH_NAME, OptionKeys.FROM_PHONE_NOTIFICATIONS, OptionKeys.FROM_PHONE_MEDIA,
             OptionKeys.FROM_PHONE_TIME,
@@ -231,5 +231,15 @@ class BackupTest {
         assertEquals("secondos_watch_01234567_backup_20261219_142005.json", WatchBackup.fileName(mine, "20261219_142005"))
         assertEquals("secondos_watch_backup_20261219_142005.json", WatchBackup.fileName(null, "20261219_142005"))
         assertEquals("secondos_watch_backup_20261219_142005.json", WatchBackup.fileName("../x", "20261219_142005"))
+    }
+
+    @Test fun aButtonsAppIsKeptAndTheWatchSaysWhetherItTakesIt() {
+        // The choices are a list the watch sends apart: the plan takes any app, and the watch refuses one it doesn't have
+        val current = listOf(OptionValue("button_top", stringValue = "", choicesHash = "ab"), OptionValue("button_bottom", stringValue = "a.b/.C", choicesHash = "ab"))
+        assertEquals(listOf(WatchBackupOption("button_top", string = ""), WatchBackupOption("button_bottom", string = "a.b/.C")), WatchBackup.snapshot(current))
+        val plan = WatchBackup.plan(watch.copy(options = listOf(WatchBackupOption("button_top", string = "x.y/.Z"), WatchBackupOption("button_bottom", string = ""))), current)
+        assertEquals(listOf("button_top", "button_bottom"), plan.changes.map { it.key })
+        // The watch didn't have the app: its button stays as it was, and is named as not restored
+        assertEquals(listOf("button_top"), WatchBackup.missing(plan.wanted, listOf(OptionValue("button_top", stringValue = ""), OptionValue("button_bottom", stringValue = ""))))
     }
 }

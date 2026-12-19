@@ -53,6 +53,7 @@ import sh.hnet.secondos.ui.settings.ResetScreen
 import sh.hnet.secondos.ui.settings.LicensesScreen
 import sh.hnet.secondos.ui.settings.SettingsScreen
 import sh.hnet.secondos.ui.settings.WhatsNewScreen
+import sh.hnet.secondos.ui.watch.WatchChoiceScreen
 import sh.hnet.secondos.ui.watch.WatchSettingsPageScreen
 import sh.hnet.secondos.ui.watch.WatchScreen
 import sh.hnet.secondos.ui.watch.WatchSettingsScreen
@@ -176,7 +177,9 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchSettings> { WatchSettingsScreen(onBack = back, onOpen = { open(Screen.WatchSettingsPage(it)) }) }
-                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, snackbars = snackbars, messageScope = scope) }
+                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, onOpenChoice = { open(Screen.WatchChoice(it)) }, snackbars = snackbars, messageScope = scope) }
+                    // Back only from this page: a second tap while it leaves must not take the page under it away too (review)
+                    entry<Screen.WatchChoice> { key -> WatchChoiceScreen(key.key, onBack = { if (stack.lastOrNull() == key) back() }) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }
                     entry<Screen.Backup> { BackupScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.Reset> { ResetScreen(onBack = back) }

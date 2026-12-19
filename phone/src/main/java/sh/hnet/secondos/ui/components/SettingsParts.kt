@@ -129,6 +129,8 @@ fun LazySettingsPage(
     title: String,
     onBack: () -> Unit,
     state: LazyListState,
+    /** Stays under the top bar while the content scrolls, as [SettingsPage]'s. */
+    pinned: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -138,6 +140,7 @@ fun LazySettingsPage(
             navigationIcon = { TooltipIconButton(R.drawable.ic_arrow_back, stringResource(R.string.content_description_back), onBack) },
             scrollBehavior = scrollBehavior,
         )
+        pinned?.invoke()
         LazyColumn(
             state = state,
             modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),

@@ -1,5 +1,20 @@
 package sh.hnet.secondos.ui.watch
 
+import sh.hnet.secondos.ui.components.groupShapes
+import sh.hnet.secondos.ui.components.SETTINGS_ROW_GAP
+import sh.hnet.secondos.ui.components.LazySettingsPage
+import sh.hnet.secondos.protocol.wire.OptionChoices
+import sh.hnet.secondos.protocol.wire.OptionChoice
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Image
+import android.graphics.BitmapFactory
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
@@ -103,7 +118,7 @@ fun WatchSettingsScreen(onBack: () -> Unit, onOpen: (WatchPage) -> Unit) {
             page(WatchPage.BATTERY, R.drawable.ic_battery_full, R.string.watch_battery, OptionKeys.BATTERY_SAVER, OptionKeys.BATTERY_SAVER_AUTO, OptionKeys.BATTERY_SAVER_OFF_CHARGED)
             // One switch: in the list itself, as the watch's airplane mode is in its own
             switch(options, OptionKeys.LOCATION, R.drawable.ic_location_on, R.string.watch_location)
-            page(WatchPage.HOME, R.drawable.ic_watch, R.string.watch_home, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW)
+            page(WatchPage.HOME, R.drawable.ic_watch, R.string.watch_home, OptionKeys.BUTTON_TOP, OptionKeys.BUTTON_BOTTOM, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW)
             page(WatchPage.SYSTEM, R.drawable.ic_settings, R.string.header_system, OptionKeys.LANGUAGE, OptionKeys.TIME_FORMAT)
             page(WatchPage.ABOUT, R.drawable.ic_info, R.string.watch_about, OptionKeys.WATCH_NAME, OptionKeys.ABOUT_MODEL, OptionKeys.ABOUT_SECONDOS)
         }
@@ -115,7 +130,7 @@ fun WatchSettingsScreen(onBack: () -> Unit, onOpen: (WatchPage) -> Unit) {
 }
 
 @Composable
-fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
+fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (String) -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
     when (page) {
         WatchPage.PHONE -> WatchOptionsPage(stringResource(R.string.watch_phone), onBack) { options ->
             SettingsGroup {
@@ -172,6 +187,11 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, snackbars: Snac
             }
         }
         WatchPage.HOME -> WatchOptionsPage(stringResource(R.string.watch_home), onBack) { options ->
+            // The buttons first, as on the watch's own page
+            SettingsGroup {
+                appChoice(options, OptionKeys.BUTTON_TOP, R.string.watch_button_top, onOpenChoice)
+                appChoice(options, OptionKeys.BUTTON_BOTTOM, R.string.watch_button_bottom, onOpenChoice)
+            }
             SettingsGroup {
                 switch(options, OptionKeys.WRIST_RAISE, R.drawable.ic_screen_rotation_up, R.string.label_wrist_raise, R.string.label_wrist_raise_desc)
                 switch(options, OptionKeys.TAP_TO_WAKE, R.drawable.ic_touch_app, R.string.label_tap_to_wake, R.string.label_tap_to_wake_desc)
@@ -187,6 +207,70 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, snackbars: Snac
         WatchPage.ABOUT -> AboutPage(onBack)
         WatchPage.BACKUP -> WatchBackupScreen(onBack, snackbars, messageScope)
     }
+}
+
+/** The title of the page that chooses for [key]. */
+private fun choiceTitle(key: String): Int = when (key) {
+    OptionKeys.BUTTON_TOP -> R.string.watch_button_top
+    OptionKeys.BUTTON_BOTTOM -> R.string.watch_button_bottom
+    else -> R.string.title_settings
+}
+
+/**
+ * One of an option's many choices – a button's app (LOGIKA-5): the watch's own list, "none" first and then its apps
+ * in its order with their icons, as the watch's screen for the same choice. A tap chooses and goes back, as there.
+ * The list and the icons come from the watch when asked ([watchBlob]); without the watch the last list stays, not
+ * to be chosen from.
+ */
+@Composable
+fun WatchChoiceScreen(key: String, onBack: () -> Unit) {
+    val app = LocalContext.current.applicationContext as SecondOSApplication
+    val state by app.link.state.collectAsState()
+    val options by app.link.options.collectAsState()
+    val connected = state == LinkState.Connected
+    val option = options.firstOrNull { it.key == key }
+    val choices = watchChoices(option)
+    val enabled = connected && option != null && option.available && option.writable
+    // One choice a visit: the page leaves with it, and a tap while it leaves chooses nothing more (review)
+    var chosen by remember { mutableStateOf(false) }
+    LazySettingsPage(
+        title = stringResource(choiceTitle(key)),
+        onBack = onBack,
+        state = rememberLazyListState(),
+        pinned = if (connected) null else { { NotConnectedLine() } },
+    ) {
+        itemsIndexed(choices.orEmpty(), key = { _, choice -> "choice ${choice.value}" }, contentType = { _, _ -> "choice" }) { position, choice ->
+            val rows = choices.orEmpty().size
+            Box(Modifier.animateItem().padding(bottom = if (position < rows - 1) SETTINGS_ROW_GAP else 0.dp)) {
+                val selected = choice.value == option?.stringValue
+                SegmentedListItem(
+                    selected = selected,
+                    onClick = {
+                        if (!chosen) {
+                            chosen = true
+                            if (!selected) app.link.setOption(key, stringValue = choice.value)
+                            onBack()
+                        }
+                    },
+                    enabled = enabled,
+                    shapes = groupShapes(position, rows),
+                    colors = settingsRowColors(),
+                    leadingContent = { RadioButton(selected = selected, onClick = null, enabled = enabled) },
+                    trailingContent = choice.iconHash?.let { hash -> { WatchPicture(hash) } },
+                ) {
+                    Text(choiceName(choice), maxLines = 2)
+                }
+            }
+        }
+    }
+}
+
+/** A choice's name: the watch's; the phone's own for the choice of nothing, and the value itself for an app without a name. */
+@Composable
+private fun choiceName(choice: OptionChoice): String = when {
+    choice.value.isEmpty() -> stringResource(R.string.value_none)
+    choice.label.isEmpty() -> choice.value
+    else -> choice.label
 }
 
 /** Informacje: the watch's name, to change, and what the watch tells of itself – as its own About (owner, D81). */
@@ -274,6 +358,92 @@ private fun SettingsGroupScope.switch(options: WatchOptions, key: String, @Drawa
         }
     }
 }
+
+/**
+ * One of many choices with names and pictures – a button's app: the row shows the one chosen, with its icon, and
+ * opens the page that lists them ([WatchChoiceScreen]). Until the watch's list is here the row has no value to show.
+ */
+private fun SettingsGroupScope.appChoice(options: WatchOptions, key: String, title: Int, onOpen: (String) -> Unit) {
+    val option = options[key] ?: return
+    row { shapes ->
+        val choices = watchChoices(option)
+        val chosen = choices?.firstOrNull { it.value == option.stringValue }
+        val icon = chosen?.iconHash
+        SegmentedListItem(
+            onClick = { onOpen(key) },
+            // Nothing to choose from until the watch's list is here
+            enabled = options.canSet(option) && choices != null,
+            shapes = shapes,
+            colors = settingsRowColors(),
+            leadingContent = { if (icon != null) WatchPicture(icon) { RowIcon(R.drawable.ic_apps) } else RowIcon(R.drawable.ic_apps) },
+            trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+            supportingContent = chosen?.let { { Text(choiceName(it)) } },
+        ) {
+            Text(stringResource(title), maxLines = 2)
+        }
+    }
+}
+
+/**
+ * What the watch has under [hash] – a list of choices, a picture: asked of the connected watch when it isn't here,
+ * null until it comes.
+ */
+@Composable
+private fun watchBlob(hash: String?): ByteArray? {
+    val app = LocalContext.current.applicationContext as SecondOSApplication
+    val arrivals by app.link.blobs.arrivals.collectAsState()
+    val state by app.link.state.collectAsState()
+    val bytes = remember(hash, arrivals) { hash?.let(app.link.blobs::get) }
+    // Asked for again when it is gone from memory, too: the ones used last are kept
+    LaunchedEffect(hash, state, bytes == null) {
+        if (hash != null && bytes == null && state == LinkState.Connected) app.link.blobs.want(hash)
+    }
+    return bytes
+}
+
+/**
+ * The choices behind [option]'s [OptionValue.choicesHash], when the watch's list is here; the list before it stays
+ * while a changed one is on its way. A list is whatever the watch sent: no more of it than a watch has apps, each
+ * value once (a row is known by it), names no longer than a row shows.
+ */
+@Composable
+private fun watchChoices(option: OptionValue?): List<OptionChoice>? {
+    val bytes = watchBlob(option?.choicesHash)
+    val decoded = remember(bytes) {
+        bytes?.let(OptionChoices::decode)?.choices?.asSequence()
+            ?.filter { it.value.length <= MAX_CHOICE_TEXT }
+            ?.map { if (it.label.length > MAX_CHOICE_TEXT) it.copy(label = it.label.take(MAX_CHOICE_TEXT)) else it }
+            ?.distinctBy { it.value }
+            ?.take(MAX_CHOICES)
+            ?.toList()
+    }
+    var last by remember(option?.key) { mutableStateOf<List<OptionChoice>?>(null) }
+    if (decoded != null) last = decoded
+    return decoded ?: last
+}
+
+private const val MAX_CHOICES = 500
+private const val MAX_CHOICE_TEXT = 200
+
+/** A picture of the watch's by its hash – an app's icon –, as the family's lists show an app's icon; [placeholder] (nothing) until it comes. */
+@Composable
+private fun WatchPicture(hash: String, placeholder: @Composable () -> Unit = {}) {
+    val bytes = watchBlob(hash)
+    val image = remember(bytes) {
+        bytes?.let { data ->
+            // A picture as small as the watch sends them, or none: the bytes are whatever came
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            if (bounds.outWidth in 1..MAX_PICTURE_PX && bounds.outHeight in 1..MAX_PICTURE_PX) BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap() else null
+        }
+    }
+    Box(Modifier.size(40.dp)) {
+        if (image != null) Image(image, contentDescription = null, modifier = Modifier.fillMaxSize()) else placeholder()
+    }
+}
+
+/** The largest picture of the watch's the app draws: an app icon is 96 px. */
+private const val MAX_PICTURE_PX = 512
 
 /** One of the numbers the watch offers, each written by [label]: the row shows the one chosen and opens the family's choice dialog. */
 private fun SettingsGroupScope.choice(options: WatchOptions, key: String, @DrawableRes icon: Int, title: Int, label: @Composable (Long) -> String) {

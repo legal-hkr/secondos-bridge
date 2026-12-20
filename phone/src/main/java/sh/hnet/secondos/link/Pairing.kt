@@ -22,7 +22,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -277,6 +280,12 @@ class Pairing(private val context: Context, private val store: WatchStore, priva
             val linkGatt = gatt
             // The session goes on in the link; the pairing is over
             scope.launch { link.adoptPairedSession(secure, linkGatt, remote) }
+        } catch (e: TimeoutCancellationException) {
+            // A step that took too long is a failure, not this pairing's own end: passed on as a cancellation it left
+            // the page on "Connecting" and the link asleep for good (review). The pairing's own end still goes first
+            currentCoroutineContext().ensureActive()
+            Log.i(TAG, "Pairing failed (${if (handshakeStarted) "handshake" else "link"}): timed out")
+            fail(if (handshakeStarted) PairingFailure.PAIRING_FAILED else PairingFailure.CONNECT_FAILED)
         } catch (e: CancellationException) {
             throw e
         } catch (e: HandshakeRefused) {

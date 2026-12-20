@@ -44,6 +44,8 @@ import sh.hnet.secondos.ui.add.WelcomeScreen
 import sh.hnet.secondos.ui.components.launchSnackbar
 import sh.hnet.secondos.ui.faces.FaceEditScreen
 import sh.hnet.secondos.ui.faces.FacesScreen
+import sh.hnet.secondos.ui.health.HealthPrivacyScreen
+import sh.hnet.secondos.ui.health.HealthScreen
 import sh.hnet.secondos.ui.notifications.NotificationAppsScreen
 import sh.hnet.secondos.ui.notifications.NotificationsScreen
 import sh.hnet.secondos.ui.replies.QuickRepliesScreen
@@ -162,6 +164,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                             onOpenNotifications = { open(Screen.Notifications) },
                             onOpenReplies = { open(Screen.Replies) },
                             onOpenFaces = { open(Screen.Faces) },
+                            onOpenHealth = { open(Screen.Health) },
                             onOpenWatchSettings = { open(Screen.WatchSettings) },
                             onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
                             onAddAgain = { reset(Screen.Welcome); open(Screen.Scan) },
@@ -179,6 +182,8 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     entry<Screen.Notifications> { NotificationsScreen(onBack = back, onOpenApps = { open(Screen.NotificationApps) }) }
                     entry<Screen.NotificationApps> { NotificationAppsScreen(onBack = back) }
                     entry<Screen.Replies> { QuickRepliesScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
+                    entry<Screen.Health> { HealthScreen(onBack = back, onOpenPrivacy = { open(Screen.HealthPrivacy) }, snackbars = snackbars, messageScope = scope) }
+                    entry<Screen.HealthPrivacy> { HealthPrivacyScreen(onBack = back) }
                     // Once: a second tap as the editor opens must not open another over it
                     entry<Screen.Faces> { FacesScreen(onBack = back, onEdit = { if (stack.lastOrNull() == Screen.Faces) open(Screen.FaceEdit(it)) }, snackbars = snackbars, messageScope = scope) }
                     // Back only from this page: it also leaves by itself, when its face is gone or no longer the one on the watch

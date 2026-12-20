@@ -11,7 +11,7 @@ import kotlinx.serialization.json.jsonObject
 
 /**
  * SecondOS's backup file (SPEC §4.12.4), shaped as the family's (News's): what the user chose in the app – the apps
- * switched off, Do Not Disturb shared with the watch, the quick replies in their order. Never the watch: no keys, no
+ * switched off, Do Not Disturb shared with the watch, the quick replies in their order, Health Connect on or off. Never the watch: no keys, no
  * association, no addresses, nothing of a notification; the watch's options have a file of their own ([WatchBackupFile]). Not the app language either, as
  * in the family. Pure Kotlin, so the format is unit-tested.
  */
@@ -39,6 +39,8 @@ data class BackupFile(
 @Serializable
 data class BackupSettings(
     val dndTogether: Boolean? = null,
+    /** Writing the watch's health data to Health Connect, as chosen; restored on a phone that hasn't given the permissions, it shows as on without them. */
+    val healthConnect: Boolean? = null,
 )
 
 /** What a picked file turned out to be, before anything changes. */

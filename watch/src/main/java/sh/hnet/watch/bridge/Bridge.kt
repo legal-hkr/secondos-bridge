@@ -58,6 +58,9 @@ class Bridge(internal val context: Context) {
     /** The watch's faces, where they are kept: the launcher (LOGIKA-5 §8). */
     val faces = FacesClient(context)
 
+    /** What the watch measured, kept by the health app, on its way to the phone. */
+    val health = HealthClient(context)
+
     /** Where the options are read when one changes: the apps answer in their own time, not on the main thread. */
     val optionsHandler = Handler(HandlerThread("options").apply { start() }.looper)
     val blobs = PhoneBlobs(context)
@@ -561,6 +564,7 @@ class Bridge(internal val context: Context) {
         putBoolean(LinkContract.FLAG_ZONE, store.zoneFromPhone)
         putBoolean(LinkContract.FLAG_NOTIFICATIONS, store.notificationsFromPhone)
         putBoolean(LinkContract.FLAG_MEDIA, store.mediaFromPhone)
+        putBoolean(LinkContract.FLAG_HEALTH, store.healthToPhone)
     }
 
     fun setFlag(key: String, value: Boolean) {
@@ -575,6 +579,7 @@ class Bridge(internal val context: Context) {
                 store.mediaFromPhone = value
                 media.onWantedChanged()
             }
+            LinkContract.FLAG_HEALTH -> store.healthToPhone = value
             else -> return
         }
         session?.onFlagsChanged()

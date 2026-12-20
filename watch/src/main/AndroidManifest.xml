@@ -33,6 +33,8 @@
     <uses-permission android:name="sh.hnet.watch.permission.OPTIONS" />
     <!-- The watch's faces, kept by the launcher, that the phone chooses among too -->
     <uses-permission android:name="sh.hnet.watch.permission.FACES" />
+    <!-- What the watch measured, kept by the health app, that the phone takes to Health Connect -->
+    <uses-permission android:name="sh.hnet.watch.permission.HEALTH" />
     <!-- No Internet. -->
 
     <!-- Persistent: started at boot, restarted by the system. Backup: allowBackup="false" covers Android 11, as Settings. -->

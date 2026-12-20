@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import sh.hnet.secondos.BuildConfig
+import sh.hnet.secondos.health.HealthRelay
 import sh.hnet.secondos.link.LinkState
 import sh.hnet.secondos.link.WatchKeptStyles
 import sh.hnet.secondos.link.WatchLink
@@ -46,7 +47,7 @@ import java.time.Instant
  * choices apply to what is posted from then on. The watch's own settings have a backup of their own (LOGIKA-5),
  * made from and restored to the connected watch. Nothing is logged.
  */
-class BackupManager(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val link: WatchLink, scope: CoroutineScope) {
+class BackupManager(private val context: Context, private val choices: AppChoices, private val replies: QuickReplyStore, private val health: HealthRelay, private val link: WatchLink, scope: CoroutineScope) {
     private val resolver = context.contentResolver
     private val stamps = context.getSharedPreferences("stamps", Context.MODE_PRIVATE)
     private val _lastBackup = MutableStateFlow(stamps.getLong(LAST_BACKUP, 0L).takeIf { it > 0 })
@@ -338,7 +339,7 @@ class BackupManager(private val context: Context, private val choices: AppChoice
         disabled = Backup.appsOff(backup),
         dndTogether = backup.settings.dndTogether ?: true,
         replies = backup.quickReplies?.let(QuickReplyRules::sanitize),
-    )
+    ) && health.restore(backup.settings.healthConnect ?: false)
 
     private suspend fun snapshot(): BackupFile {
         val current = choices.state.filterNotNull().first()
@@ -346,7 +347,7 @@ class BackupManager(private val context: Context, private val choices: AppChoice
             appVersion = BuildConfig.VERSION_NAME.removePrefix("v"),
             appVersionCode = BuildConfig.VERSION_CODE.toLong(),
             createdAt = Instant.now().toString(),
-            settings = BackupSettings(dndTogether = current.dndTogether),
+            settings = BackupSettings(dndTogether = current.dndTogether, healthConnect = health.state.filterNotNull().first().wanted),
             appsOff = current.disabled.sorted(),
             quickReplies = replies.state.filterNotNull().first(),
         )

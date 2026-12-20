@@ -41,6 +41,9 @@ enum class Service(val id: Int, val version: Int) {
      * its faces, for a backup of the watch ([KeptStylesRequest] and what follows it).
      */
     FACES(8, 3),
+
+    /** What the watch measured, on its way to the phone's Health Connect ([HealthWanted] and what follows it). */
+    HEALTH(9, 1),
 }
 
 // ---- Core (service 0) ----
@@ -880,6 +883,55 @@ object FaceLimits {
     const val KEPT_BYTES = 48 * 1024
 }
 
+// ---- Health (service 9): what the watch measured, for the phone to hand on (health LOGIKA §29) ----
+
+/**
+ * The phone can take the watch's health data now – it writes them to Health Connect –, or no longer: said at the
+ * session's start and whenever it changes. The watch sends nothing before it has heard true, and it has a switch of
+ * its own to agree with ([OptionKeys.FROM_PHONE_HEALTH]).
+ */
+@Serializable
+data class HealthWanted(@ProtoNumber(1) val wanted: Boolean = false) : Message
+
+/**
+ * Quarters of an hour of steps that are over, the oldest first: those the phone hasn't taken yet, and those it took
+ * with other sums – a quarter is sent again when steps were added to it late. One such message waits for its
+ * [HealthTaken] before the next is sent; [more] says that others follow it.
+ */
+@Serializable
+data class HealthSegments(
+    /** Given back in [HealthTaken]. */
+    @ProtoNumber(1) val token: Int,
+    @ProtoNumber(2) val segments: List<HealthSegment> = emptyList(),
+    @ProtoNumber(3) val more: Boolean = false,
+) : Message {
+    companion object {
+        /** A segment's length. */
+        const val MINUTES = 15L
+
+        /** The most segments in one message: about two days of them, far inside a frame. */
+        const val MAX = 200
+    }
+}
+
+@Serializable
+data class HealthSegment(
+    /** The quarter's first minute: minutes since 1970, UTC. */
+    @ProtoNumber(1) val start: Long,
+    @ProtoNumber(2) val steps: Int = 0,
+    /** The way those steps made, in millimetres. */
+    @ProtoNumber(3) val distance: Long = 0,
+)
+
+/**
+ * The phone's answer to [HealthSegments]: how many of its segments, counted from the first, the watch is to count as
+ * taken – written down, or of no use to anyone (a quarter that can't be one). The rest wait on the watch: none taken
+ * when the phone couldn't write at all, fewer than sent when one of them can't be written yet (a quarter that begins
+ * after the phone's own time: the watch's clock is ahead).
+ */
+@Serializable
+data class HealthTaken(@ProtoNumber(1) val token: Int, @ProtoNumber(2) val taken: Int = 0) : Message
+
 /**
  * One protocol frame inside the encrypted channel: which service and message type, an id, the id it answers, and
  * the message's own encoding. Several frames travel in one Noise message, each prefixed by its length (varint).
@@ -940,6 +992,9 @@ object Codec {
         entry<KeptStylesRequest>(Service.FACES, 9),
         entry<KeptStyles>(Service.FACES, 10),
         entry<SetKeptStyle>(Service.FACES, 11),
+        entry<HealthWanted>(Service.HEALTH, 1),
+        entry<HealthSegments>(Service.HEALTH, 2),
+        entry<HealthTaken>(Service.HEALTH, 3),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

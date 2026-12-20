@@ -36,6 +36,10 @@ import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.KeptStyle
 import sh.hnet.secondos.protocol.wire.KeptStyleSet
+import sh.hnet.secondos.protocol.wire.HealthSegment
+import sh.hnet.secondos.protocol.wire.HealthSegments
+import sh.hnet.secondos.protocol.wire.HealthTaken
+import sh.hnet.secondos.protocol.wire.HealthWanted
 import sh.hnet.secondos.protocol.wire.KeptStyles
 import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.KeptValue
@@ -279,6 +283,26 @@ class FormatTest {
         // No values: the watch keeps no style for the face
         assertEquals("0a0161", hex(SetKeptStyle("a")))
         assertEquals(listOf(9, 10, 11), listOf(KeptStylesRequest(7), kept, set).map { Codec.frame(it).type })
+    }
+
+    @Test fun healthGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("0801", hex(HealthWanted(true)))
+        // Not wanted is nothing at all: what isn't said isn't so
+        assertEquals("", hex(HealthWanted(false)))
+        // A token, then each quarter – its first minute, its steps, their millimetres –, then "more follow"
+        val segments = HealthSegments(token = 3, segments = listOf(HealthSegment(start = 900, steps = 120, distance = 96_000)), more = true)
+        assertEquals("0803" + "1209" + "088407" + "1078" + "1880ee05" + "1801", hex(segments))
+        assertEquals(segments, Codec.decode(Codec.frame(segments)))
+        assertEquals("0807" + "10c801", hex(HealthTaken(token = 7, taken = 200)))
+        // None taken: only the token is said
+        assertEquals("0807", hex(HealthTaken(token = 7)))
+        assertEquals(HealthTaken(7), Codec.decode(Codec.frame(HealthTaken(7))))
+        assertEquals(Service.HEALTH.id, Codec.frame(segments).service)
+        assertEquals(listOf(1, 2, 3), listOf(HealthWanted(true), segments, HealthTaken(7)).map { Codec.frame(it).type })
+        // A whole message of the longest quarters stays far inside a frame
+        val full = HealthSegments(Int.MAX_VALUE, List(HealthSegments.MAX) { HealthSegment(Long.MAX_VALUE / 2 + it, Int.MAX_VALUE, Long.MAX_VALUE) }, more = true)
+        assertTrue(Codec.frame(full).body.size < 8 * 1024)
     }
 
     @Test fun dataOfNoBytesIsNamedAndNeverSent() {

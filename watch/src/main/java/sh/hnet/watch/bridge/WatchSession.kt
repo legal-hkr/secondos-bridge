@@ -1,5 +1,6 @@
 package sh.hnet.watch.bridge
 
+import android.app.AlarmManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
@@ -49,6 +50,10 @@ import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.protocol.wire.HealthSegment
+import sh.hnet.secondos.protocol.wire.HealthSegments
+import sh.hnet.secondos.protocol.wire.HealthTaken
+import sh.hnet.secondos.protocol.wire.HealthWanted
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.IconData
@@ -84,7 +89,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 
 /** The services the watch speaks (LOGIKA-2 §5, LOGIKA-3 §3). */
-private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS, Service.FACES)
+private val WATCH_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS, Service.FACES, Service.HEALTH)
 
 /** How often the watch asks for the time while connected (LOGIKA-1 §6). */
 private const val TIME_INTERVAL_MS = 6 * 60 * 60_000L
@@ -111,6 +116,13 @@ private val OWN_OPTIONS = setOf(OptionKeys.FROM_PHONE_NOTIFICATIONS, OptionKeys.
 
 /** How long a Forget waits for the phone to close the channel. */
 private const val FORGET_DELIVERY_MS = 3_000L
+
+/** How long after a quarter of an hour has ended its steps are looked at for the phone, and how much later than that the system may make it. */
+private const val HEALTH_SETTLE_MS = 10_000L
+private const val HEALTH_WINDOW_MS = 60_000L
+
+/** How long the phone has to say it took what it was sent, before that is offered again. */
+private const val HEALTH_ANSWER_MS = 2 * 60_000L
 
 /**
  * One phone's session on the watch: the handshake (a session or a pairing), Hello, then the stage-1 services – device
@@ -194,6 +206,29 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The phone and the watch agreed on the faces' kept styles too (the faces service from its third version). */
     private var keptStyles = false
 
+    /** The phone speaks the health service. */
+    private var health = false
+
+    // The options thread only:
+    /** The phone said it takes health data now ([HealthWanted]); nothing is sent before. */
+    private var healthWanted = false
+
+    /** The quarters sent and not answered yet, their token and when they left (elapsed real time): one message at a time. */
+    private var healthSent: List<HealthSegment>? = null
+    private var healthToken = 0
+    private var healthSentAt = 0L
+
+    /**
+     * After each quarter of an hour, on the options thread. An alarm that doesn't wake the watch: on time while it is
+     * awake, otherwise as it next wakes – a timer of the session's own would count only the time the watch is awake,
+     * and a sleeping watch has nobody waiting for its steps.
+     */
+    private val healthAlarm = AlarmManager.OnAlarmListener {
+        if (!closed) sendHealth()
+        // Under the lock close() takes: never set again after it closed
+        synchronized(this) { if (!closed) scheduleHealth() }
+    }
+
     /** What the notifications send: written by a coroutine of the session, so their callers (the main thread too) never wait for the link. */
     private val outbox = Channel<Message>(Channel.UNLIMITED)
 
@@ -201,7 +236,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private val sendNotification: (Message) -> Unit = { message -> if (outbox.trySend(message).isFailure) bridge.notifications.onNotDelivered(message) }
 
     /** Closed once: start() and close() run on different threads (review: receivers registered after close leaked). */
-    private var closed = false
+    @Volatile private var closed = false
 
     /** Counts down when run() has ended: the phone closed the channel, or this side did. */
     private val ended = CountDownLatch(1)
@@ -250,6 +285,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     optionBlobs = agreement.has(Service.BLOBS)
                     faces = agreement.has(Service.FACES)
                     keptStyles = faces && (agreement.services[Service.FACES.id] ?: 0) >= 3
+                    health = agreement.has(Service.HEALTH)
                     media = blobs && agreement.has(Service.MEDIA)
                 }
             }
@@ -359,11 +395,16 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                 askTime()
             }
         }
+        // A quarter of an hour that has ended is the phone's to get: looked at a moment after each (health LOGIKA §29)
+        if (health) scheduleHealth()
         val events = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_BATTERY_CHANGED -> sendBatteryIfChanged()
                     Intent.ACTION_TIMEZONE_CHANGED -> send(timeStatus())
+                    // The alarm after each quarter of an hour stands at a time of the clock: a clock set back would
+                    // leave it that far away (review)
+                    Intent.ACTION_TIME_CHANGED -> if (health) synchronized(this@WatchSession) { if (!closed) scheduleHealth() }
                     BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED -> {
                         send(watchDeviceState())
                         pushOptions()
@@ -374,6 +415,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
             addAction(BluetoothAdapter.ACTION_LOCAL_NAME_CHANGED)
         }
         ContextCompat.registerReceiver(context, events, filter, ContextCompat.RECEIVER_EXPORTED)
@@ -454,6 +496,24 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is QuickReplies -> bridge.notifications.onQuickReplies(message.replies)
             is DndState -> bridge.dnd.sync.onRemote(message)
             is MediaState -> bridge.media.onState(message)
+            // The phone takes health data, or no longer; and its word on what it was sent (health LOGIKA §29)
+            is HealthWanted -> if (health) onOptions {
+                healthWanted = message.wanted
+                sendHealth()
+            }
+            is HealthTaken -> if (health) onOptions {
+                val sent = healthSent
+                if (sent != null && message.token == healthToken) {
+                    healthSent = null
+                    // What the phone took the health app counts as taken. All of it, and recorded: what waits behind
+                    // follows now. Less, or not recorded (the same quarters would go again at once, for as long as
+                    // that lasts – review): the rest waits for the next quarter, or for the phone to want it again
+                    val taken = message.taken.coerceIn(0, sent.size)
+                    val phone = phoneStatic
+                    val recorded = taken > 0 && phone != null && bridge.health.taken(sent.take(taken), phone)
+                    if (recorded && taken == sent.size) sendHealth()
+                }
+            }
             is BlobChunk -> bridge.blobs.onChunk(message)
             // The phone asks for something of the options or the faces: a list of choices, a picture (LOGIKA-5)
             is BlobRequest -> if (optionBlobs) onOptions { sendBlob(message.hash) }
@@ -499,6 +559,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         pushOptions()
         send(timeStatus())
         askTime()
+        if (health) onOptions { sendHealth() }
     }
 
     // ---- Device state ----
@@ -597,6 +658,33 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The styles the launcher keeps for its faces, named for the phone to ask for: what it asked, and what is kept once it gave one. */
     private fun sendKeptStyles() = send(KeptStyles(bridge.faces.keptStyles(), keptAnswered, keptToken))
 
+    /** [healthAlarm] a moment after the quarter of an hour under way has ended, by the wall clock. */
+    private fun scheduleHealth() {
+        val quarter = HealthSegments.MINUTES * 60_000
+        val now = System.currentTimeMillis()
+        context.getSystemService(AlarmManager::class.java).setWindow(AlarmManager.RTC, now - now % quarter + quarter + HEALTH_SETTLE_MS, HEALTH_WINDOW_MS, "health", healthAlarm, bridge.optionsHandler)
+    }
+
+    /**
+     * The quarters of an hour the phone hasn't got, if both sides want them to go – the watch's "Dane o zdrowiu" and
+     * the phone's word – and nothing sent before still waits for its answer. One message; the phone's answer brings
+     * the next. On the options thread.
+     */
+    private fun sendHealth() {
+        if (!healthWanted || !bridge.store.healthToPhone) return
+        // An answer that never came (a message lost with a link on its way down) doesn't hold the rest back for good
+        if (healthSent != null && SystemClock.elapsedRealtime() - healthSentAt < HEALTH_ANSWER_MS) return
+        val pending = phoneStatic?.let { bridge.health.pending(it) } ?: return
+        if (pending.segments.isEmpty()) {
+            healthSent = null
+            return
+        }
+        healthToken++
+        healthSent = pending.segments
+        healthSentAt = SystemClock.elapsedRealtime()
+        if (!trySend(HealthSegments(healthToken, pending.segments, pending.more))) healthSent = null
+    }
+
     /** Draws the picture asked for longest ago and answers with it; the next one waits for whatever else came meanwhile. */
     private fun drawNextPreview() {
         val next = previewsWanted.removeFirstOrNull() ?: return
@@ -638,7 +726,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             add(OptionValue(OptionKeys.FROM_PHONE_NOTIFICATIONS, boolValue = bridge.store.notificationsFromPhone))
             add(OptionValue(OptionKeys.FROM_PHONE_MEDIA, boolValue = bridge.store.mediaFromPhone))
             add(OptionValue(OptionKeys.FROM_PHONE_TIME, boolValue = bridge.store.timeFromPhone))
-            add(OptionValue(OptionKeys.FROM_PHONE_HEALTH, boolValue = false, available = false, writable = false))
+            add(OptionValue(OptionKeys.FROM_PHONE_HEALTH, boolValue = bridge.store.healthToPhone))
         }
         optionOwners = owners
         return options
@@ -651,7 +739,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             OptionKeys.FROM_PHONE_NOTIFICATIONS -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_NOTIFICATIONS, it) }
             OptionKeys.FROM_PHONE_MEDIA -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_MEDIA, it) }
             OptionKeys.FROM_PHONE_TIME -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_TIME, it) }
-            OptionKeys.FROM_PHONE_HEALTH -> Unit
+            OptionKeys.FROM_PHONE_HEALTH -> option.boolValue?.let { bridge.setFlag(LinkContract.FLAG_HEALTH, it) }
             else -> optionOwners[option.key]?.set(option)
         }
         sendOptions(force = true)
@@ -756,6 +844,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         bridge.dnd.sync.onSessionDown(sendNotification)
         bridge.media.onSessionDown(sendNotification)
         bridge.blobs.onSessionDown(sendNotification)
+        context.getSystemService(AlarmManager::class.java).cancel(healthAlarm)
         scope.cancel()
         // What the notifications handed over and the link never took
         outbox.close()

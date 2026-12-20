@@ -84,6 +84,7 @@ import sh.hnet.secondos.ui.components.settingsRowColors
 import sh.hnet.secondos.ui.faces.FaceBadge
 import sh.hnet.secondos.ui.faces.FacePicture
 import sh.hnet.secondos.ui.faces.rememberFaceImage
+import sh.hnet.secondos.ui.health.written
 
 /**
  * The watch's page, home (SPEC §4.7): the watch's name in the large bar, the hero with the connection state, the
@@ -95,6 +96,7 @@ fun WatchScreen(
     onOpenNotifications: () -> Unit,
     onOpenReplies: () -> Unit,
     onOpenFaces: () -> Unit,
+    onOpenHealth: () -> Unit,
     onOpenWatchSettings: () -> Unit,
     onForgotten: (message: String) -> Unit,
     onAddAgain: () -> Unit,
@@ -109,6 +111,7 @@ fun WatchScreen(
     val facesSpoken by link.facesSpoken.collectAsState()
     val choices by app.choices.state.collectAsState()
     val replies by app.replies.state.collectAsState()
+    val health by app.health.state.collectAsState()
     val notificationAccess = rememberNotificationAccess()
     val dndAccess = rememberDndAccess()
     var forgetting by rememberSaveable { mutableStateOf(false) }
@@ -116,6 +119,8 @@ fun WatchScreen(
     // On screen the app tries to connect even without the system's presence report (LOGIKA-2 §4)
     LifecycleResumeEffect(Unit) {
         link.onVisible(true)
+        // Health Connect's permissions are taken away on its own pages: looked at again whenever this one is back
+        app.health.refresh()
         onPauseOrDispose { link.onVisible(false) }
     }
 
@@ -171,6 +176,25 @@ fun WatchScreen(
                         stringResource(R.string.label_quick_replies),
                         supporting = replies?.let { pluralStringResource(R.plurals.value_replies, count, count) },
                         onClick = onOpenReplies,
+                    )
+                }
+                // What the watch measured, on its way to Health Connect (SPEC §4.7.3, §4.15): "Dane o zdrowiu"
+                row { shapes ->
+                    val missing = health?.let { it.available && it.wanted && !it.granted } == true
+                    SettingsNavigationRow(
+                        shapes,
+                        R.drawable.ic_monitor_heart,
+                        stringResource(R.string.label_health),
+                        supporting = health?.let {
+                            when {
+                                missing -> stringResource(R.string.value_no_permissions)
+                                !it.on -> stringResource(R.string.value_health_off)
+                                it.lastWritten == 0L -> stringResource(R.string.value_health_no_data)
+                                else -> stringResource(R.string.value_health_last, written(context, it.lastWritten))
+                            }
+                        },
+                        error = missing,
+                        onClick = onOpenHealth,
                     )
                 }
             }

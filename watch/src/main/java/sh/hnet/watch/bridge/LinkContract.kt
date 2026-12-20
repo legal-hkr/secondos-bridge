@@ -56,6 +56,9 @@ object LinkContract {
     const val FLAG_ZONE = "zone_from_phone"
     const val FLAG_NOTIFICATIONS = "from_phone_notifications"
     const val FLAG_MEDIA = "from_phone_media"
+
+    /** What the watch measured goes to the phone (the key's name follows its neighbours'; the phone knows it by it). */
+    const val FLAG_HEALTH = "from_phone_health"
     const val VALUE = "value"
 
     // What the sender of a phone notification's action intent gets as the broadcast's result code (`PendingIntent.send`

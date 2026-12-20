@@ -51,6 +51,11 @@ class PhoneStore(context: Context) {
         get() = prefs.getBoolean(LinkContract.FLAG_MEDIA, true)
         set(value) = prefs.edit { putBoolean(LinkContract.FLAG_MEDIA, value) }
 
+    /** "Dane o zdrowiu" (Settings S23): what the watch measured goes to the phone, when the phone asks for it. */
+    var healthToPhone: Boolean
+        get() = prefs.getBoolean(LinkContract.FLAG_HEALTH, true)
+        set(value) = prefs.edit { putBoolean(LinkContract.FLAG_HEALTH, value) }
+
     /**
      * Phone notifications dismissed on the watch without the link, by key: when, and the phone's post time the watch
      * saw. Sent when the link is back (LOGIKA-3 §5).

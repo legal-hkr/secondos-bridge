@@ -53,7 +53,8 @@ fun ResetScreen(onBack: () -> Unit) {
                     // The default replies in the language the app is about to have: the system's, which only the
                     // locale manager tells apart from the app's own (review)
                     val locales = if (ownLanguage) context.getSystemService(LocaleManager::class.java).systemLocales else null
-                    if (!app.choices.restore(disabled = emptySet(), dndTogether = true, replies = app.replies.defaults(locales))) {
+                    // Writing to Health Connect is off by default; what was written stays there
+                    if (!app.choices.restore(disabled = emptySet(), dndTogether = true, replies = app.replies.defaults(locales)) || !app.health.restore(false)) {
                         Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
                         return@launch
                     }

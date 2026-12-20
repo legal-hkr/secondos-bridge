@@ -64,6 +64,7 @@ import sh.hnet.secondos.protocol.wire.Forget
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.health.HealthRelay
 import sh.hnet.secondos.media.MediaRelay
 import sh.hnet.secondos.notifications.NotificationRelay
 import sh.hnet.secondos.notifications.PhoneDnd
@@ -81,6 +82,7 @@ import sh.hnet.secondos.protocol.wire.KeptStyles
 import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.FacesState
+import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
@@ -132,7 +134,7 @@ sealed interface LinkState {
 }
 
 /** The services the phone speaks (stage 1, and the notifications of stage 2) (LOGIKA-2 §5). */
-internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS, Service.FACES)
+internal val PHONE_SERVICES = listOf(Service.CORE, Service.DEVICE, Service.TIME, Service.OPTIONS, Service.PAIRING, Service.NOTIFICATIONS, Service.MEDIA, Service.BLOBS, Service.FACES, Service.HEALTH)
 
 /**
  * A report of the watch's options: its [number] among those this app got, when it came (elapsed real time), and
@@ -153,6 +155,7 @@ class WatchLink(
     private val notifications: NotificationRelay,
     private val dnd: PhoneDnd,
     private val media: MediaRelay,
+    private val health: HealthRelay,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
     private val random = SecureRandom()
@@ -617,6 +620,7 @@ class WatchLink(
                 val message = Codec.decode(frames.removeFirst())
                 if (message is Hello) remote = message
             }
+            var healthSpoken = false
             when (val agreement = Negotiation.agree(local, remote)) {
                 is Agreement.Mismatch -> {
                     current.send(Goodbye(GoodbyeReason.VERSION.code))
@@ -627,6 +631,7 @@ class WatchLink(
                     _facesSpoken.value = agreement.has(Service.FACES)
                     _facesEdited.value = (agreement.services[Service.FACES.id] ?: 0) >= 2
                     _faceStylesKept.value = (agreement.services[Service.FACES.id] ?: 0) >= 3
+                    healthSpoken = agreement.has(Service.HEALTH)
                 }
             }
             onAuthenticated()
@@ -634,6 +639,8 @@ class WatchLink(
             gatt.setFast(false)
             current.send(phoneDeviceState())
             current.startPhoneEvents()
+            // The watch hears whether the phone takes its health data, and sends none before (health LOGIKA §29)
+            if (healthSpoken) health.onSession(current.sendMessage)
             while (true) {
                 if (frames.isEmpty()) frames.addAll(withContext(Dispatchers.IO) { secure.receive() })
                 val frame = frames.removeFirst()
@@ -701,6 +708,7 @@ class WatchLink(
             is MediaCommand -> media.onCommand(message)
             is BlobRequest -> media.onBlobRequested(message.hash, session.sendMessage)
             is BlobChunk -> blobs.onChunk(message)
+            is HealthSegments -> health.onSegments(message, session.sendMessage)
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
@@ -1020,6 +1028,7 @@ class WatchLink(
             notifications.onSessionEnded(sendMessage)
             dnd.onSessionEnded(sendMessage)
             media.onSessionEnded(sendMessage)
+            health.onSessionEnded(sendMessage)
             secure.close()
             ended.complete(Unit)
         }

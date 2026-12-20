@@ -15,7 +15,7 @@
     <string name="button_type_code">Wpisz kod</string>
     <string name="content_description_back">Wstecz</string>
     <string name="content_description_settings">Ustawienia</string>
-    <string name="msg_about_privacy">SecondOS łączy się tylko z zegarkiem, przez Bluetooth, połączeniem szyfrowanym własnymi kluczami telefonu i zegarka. Zegarek dostaje stan baterii, czas i strefę czasową telefonu, a telefon – stan baterii i opcje zegarka. Nic innego nie opuszcza telefonu. Bez konta, bez analityki, bez Internetu.</string>
+    <string name="msg_about_privacy">SecondOS łączy się tylko z zegarkiem, przez Bluetooth i połączenie szyfrowane własnymi kluczami telefonu i zegarka. Zegarek dostaje powiadomienia wybranych aplikacji, informacje o odtwarzanej muzyce, stan baterii, czas i strefę czasową telefonu. Telefon dostaje od zegarka stan jego baterii i ustawienia, a dane o zdrowiu zapisuje tylko w Health Connect. Nic innego nie opuszcza telefonu. Bez konta, bez analityki, bez Internetu.</string>
     <string name="desc_welcome">Łączy zegarek z SecondOS z tym telefonem: powiadomienia, muzyka, czas.</string>
     <string name="dialog_forget_text">%s zapomni ten telefon i przestanie dostawać powiadomienia. Aby połączyć go ponownie, trzeba zeskanować nowy kod z zegarka.</string>
     <string name="dialog_forget_text_offline">Telefon zapomni zegarek od razu. %s jest poza zasięgiem, więc zapomni ten telefon przy następnej próbie połączenia.</string>
@@ -292,4 +292,26 @@
     <string name="msg_face_restored">Przywrócono ustawienia tarczy.</string>
     <string name="msg_face_change_not_taken">Tarcza nie przyjęła zmiany.</string>
     <string name="msg_face_failed_edit">Zegarek nie uruchomił tej tarczy. Nie da się jej edytować.</string>
+
+    <!-- Health Connect (SPEC §4.7.3, §4.15). The page shows no data, and it and its row are "Dane o zdrowiu", not the
+         handoff's "Zdrowie" (owner, 20 Dec 2026); the row's "Ostatnia synchronizacja: …" is the owner's wording too. Not
+         in the handoff, for the owner's review: value_health_no_data; desc_health_privacy_1 names what is written today -->
+    <string name="label_health">Dane o zdrowiu</string>
+    <string name="title_health">Dane o zdrowiu</string>
+    <string name="value_writing_last">Ostatni zapis: %s</string>
+    <string name="value_writing_no_data">Jeszcze nic nie zapisano</string>
+    <string name="value_not_writing">Zapisywanie wyłączone</string>
+    <string name="value_health_off">Wyłączone</string>
+    <string name="value_health_last">Ostatni zapis: %s</string>
+    <string name="value_health_no_data">Jeszcze nic nie zapisano</string>
+    <string name="value_hc_unavailable">Health Connect jest niedostępny</string>
+    <string name="value_no_permissions">Brak uprawnień</string>
+    <string name="label_permissions">Uprawnienia</string>
+    <string name="label_hc_permissions">Uprawnienia Health Connect</string>
+    <string name="label_health_privacy">Dane o zdrowiu w SecondOS</string>
+    <string name="title_health_privacy">Dane o zdrowiu w SecondOS</string>
+    <string name="desc_health_privacy_1">SecondOS zapisuje w Health Connect kroki i dystans zmierzone przez zegarek.</string>
+    <string name="desc_health_privacy_2">Dane trafiają z zegarka do telefonu szyfrowanym połączeniem i są zapisywane tylko w Health Connect. Aplikacja nie odczytuje niczego z Health Connect i nie przesyła danych nigdzie dalej.</string>
+    <string name="desc_health_privacy_3">Po wyłączeniu zapisywania nowe dane nie trafiają do Health Connect. Inne aplikacje mają dostęp do zapisanych danych tylko za zgodą przyznaną w Health Connect i tam też można je usunąć.</string>
+    <string name="msg_no_hc_permissions">Bez uprawnień Health Connect dane nie będą zapisywane.</string>
 </resources>

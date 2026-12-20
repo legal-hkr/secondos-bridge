@@ -20,6 +20,10 @@ sealed interface Screen : NavKey {
     @Serializable data object NotificationApps : Screen
     @Serializable data object Replies : Screen
 
+    /** The watch's health data on their way to Health Connect (SPEC §4.15), and what the app does with them. */
+    @Serializable data object Health : Screen
+    @Serializable data object HealthPrivacy : Screen
+
     /** The watch's faces (faces SPEC §5). */
     @Serializable data object Faces : Screen
 

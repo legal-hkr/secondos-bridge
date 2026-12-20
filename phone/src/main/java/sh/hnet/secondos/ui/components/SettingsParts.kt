@@ -313,7 +313,10 @@ fun SettingsLinkRow(shapes: ListItemShapes, @DrawableRes icon: Int, title: Strin
     }
 }
 
-/** A boolean setting: the whole row toggles, the switch shows the state. */
+/**
+ * A boolean setting: the whole row toggles, the switch shows the state. With [error] the row reports a problem with
+ * what it turns on, as [SettingsNavigationRow] does: its icon box and supporting line take the error roles.
+ */
 @Composable
 fun SettingsSwitchRow(
     shapes: ListItemShapes,
@@ -322,15 +325,18 @@ fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     supporting: String? = null,
+    enabled: Boolean = true,
+    error: Boolean = false,
 ) {
     SegmentedListItem(
         checked = checked,
         onCheckedChange = onCheckedChange,
         shapes = shapes,
+        enabled = enabled,
         colors = settingsRowColors(),
-        leadingContent = { RowIcon(icon) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
-        supportingContent = supporting?.let { { Text(it) } },
+        leadingContent = { RowIcon(icon, error) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+        supportingContent = supporting?.let { { Text(it, color = if (error) MaterialTheme.colorScheme.error else Color.Unspecified) } },
     ) {
         Text(title)
     }

@@ -73,6 +73,18 @@ class Bridge(internal val context: Context) {
     private val peripheral = Peripheral(context, BridgeUuids.SERVICE, BridgeUuids.START, object : Peripheral.Listener {
         override fun startValue(psm: Int) = StartInfo(Versions.CORE, psm).encode()
         override fun onChannel(socket: BluetoothSocket) = accept(socket)
+
+        // The connection is gone, whatever a channel's reader has noticed by then: the sessions on it end – and with
+        // the paired one ended, the watch advertises again for the phone to find it (LOGIKA-6)
+        override fun onDisconnected(address: String) {
+            session?.takeIf { it.address == address }?.close()
+            unauthenticated.filter { it.address == address }.forEach { it.close() }
+            // A connection that became no session leaves the advertising to the stack, which starts it again by
+            // itself and tells nobody when that fails: asked for again here, so that the watch can be found (review)
+            if (session == null) updateAdvertising()
+        }
+
+        override fun onAdvertising(started: Boolean) = onAdvertisingResult(started)
     })
 
     // ---- What Settings reads (LinkContract) ----
@@ -110,6 +122,8 @@ class Bridge(internal val context: Context) {
     @Volatile private var lastKeepAlive = 0L
     private var pairingJob: Job? = null
     private var slowAdvertising: Job? = null
+    private var advertisingRetry: Job? = null
+    private var advertisingPause = ADVERTISING_RETRY_MS
 
     val pairingState = object : WatchPairingState {
         override val staticKey: KeyPair get() = keys.watchKey()
@@ -209,12 +223,17 @@ class Bridge(internal val context: Context) {
     }
 
     /**
-     * Advertising follows the state: none while a phone is connected or with no phone and no pairing. One at a time
+     * Advertising follows the state: none while a phone is connected or with no phone and no pairing; for a paired
+     * phone for as long as it isn't connected – quickly for the first minute after the link drops, when the phone
+     * tries at once, then about every second, which is how the phone finds the watch after a longer time apart
+     * (owner, 20 Dec 2026: the link comes back at once as it is, and the slower pace is enough). One at a time
      * (review: called from the binder, I/O and coroutine threads, the slow switch could outlive the state it was for).
      */
     fun updateAdvertising(): Unit = synchronized(advertisingLock) {
         slowAdvertising?.cancel()
         slowAdvertising = null
+        advertisingRetry?.cancel()
+        advertisingRetry = null
         val pairing = synchronized(lock) { offer }
         Log.i(TAG, "Advertising: " + when {
             session != null -> "none (connected)"
@@ -226,19 +245,40 @@ class Bridge(internal val context: Context) {
             session != null -> peripheral.stopAdvertising()
             pairing != null -> peripheral.advertise(AdvertData(true, pairing.qr.tag).encode(), fast = true)
             store.phoneKey != null -> {
-                // Fast for the first minute after the link drops (a quick reconnection), then about every second
                 peripheral.advertise(AdvertData(false, null).encode(), fast = true)
                 slowAdvertising = scope.launch {
                     delay(FAST_ADVERTISING_MS)
                     synchronized(advertisingLock) {
                         // Cancelled while waiting for the lock: a newer state decided already (review)
                         if (isActive && session == null && synchronized(lock) { offer } == null && store.phoneKey != null) {
+                            // A start that fails is tried again from the top (onAdvertisingResult): never left silent
                             peripheral.advertise(AdvertData(false, null).encode(), fast = false)
                         }
                     }
                 }
             }
             else -> peripheral.stopAdvertising()
+        }
+    }
+
+    /**
+     * Advertising started, or didn't. A watch that doesn't advertise can't be found by its phone, and nothing else
+     * would start it again: it is tried again, after a growing pause, for whatever the state asks then.
+     */
+    private fun onAdvertisingResult(started: Boolean): Unit = synchronized(advertisingLock) {
+        advertisingRetry?.cancel()
+        advertisingRetry = null
+        if (started) {
+            advertisingPause = ADVERTISING_RETRY_MS
+            return
+        }
+        val pause = advertisingPause
+        advertisingPause = (pause * 2).coerceAtMost(ADVERTISING_RETRY_MAX_MS)
+        Log.w(TAG, "Advertising again in $pause ms")
+        advertisingRetry = scope.launch {
+            delay(pause)
+            // Cancelled meanwhile: a newer state decided already
+            if (isActive) updateAdvertising()
         }
     }
 
@@ -274,6 +314,8 @@ class Bridge(internal val context: Context) {
                         }
                     }
                     if (stillPaired) {
+                        // Whether the stack names the device the same on the channel and on the connection: only then does the connection's end reach this session
+                        Log.i(TAG, "Session on a connected device: ${peripheral.isConnected(current.address)}")
                         if (previous !== current) previous?.close()
                         updateAdvertising()
                         changed()
@@ -551,6 +593,8 @@ class Bridge(internal val context: Context) {
         private const val OFFER_LIFETIME_MS = 5 * 60_000L
         private const val KEEP_ALIVE_MS = 90_000L
         private const val FAST_ADVERTISING_MS = 60_000L
+        private const val ADVERTISING_RETRY_MS = 1_000L
+        private const val ADVERTISING_RETRY_MAX_MS = 30_000L
         val STATE_URI: Uri = "content://${LinkContract.AUTHORITY}/state".toUri()
     }
 }

@@ -38,6 +38,12 @@ class Peripheral(
 
         /** A phone opened the channel; the callee owns the socket. Called on the accepting thread. */
         fun onChannel(socket: BluetoothSocket)
+
+        /** The connection to the device at [address] is gone, as the Bluetooth stack says it: so is any channel on it. */
+        fun onDisconnected(address: String)
+
+        /** Advertising asked for by [advertise] started, or didn't: a watch that doesn't advertise can't be found. */
+        fun onAdvertising(started: Boolean)
     }
 
     private val manager = context.getSystemService(BluetoothManager::class.java)
@@ -77,7 +83,12 @@ class Peripheral(
         psm = listening.psm
         val callback = object : BluetoothGattServerCallback() {
             override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-                if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) connected += device.address else connected -= device.address
+                if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                    connected += device.address
+                } else {
+                    connected -= device.address
+                    if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) listener.onDisconnected(device.address)
+                }
             }
 
             override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic) {
@@ -127,7 +138,10 @@ class Peripheral(
         }
     }
 
-    /** Advertises [data] as our service data; [fast] about every 100 ms, else about every second. */
+    /**
+     * Advertises [data] as our service data, for as long as it is left on: [fast] about every 100 ms, else about
+     * every second. The listener hears whether it started.
+     */
     @Synchronized
     fun advertise(data: ByteArray, fast: Boolean) {
         stopAdvertising()
@@ -143,7 +157,9 @@ class Peripheral(
         val callback = object : AdvertisingSetCallback() {
             override fun onAdvertisingSetStarted(set: AdvertisingSet?, txPower: Int, status: Int) {
                 if (status != ADVERTISE_SUCCESS) Log.w(TAG, "Advertising failed: $status") else Log.i(TAG, "Advertising started (${if (fast) "fast" else "slow"})")
-                synchronized(this@Peripheral) { if (advertisingCallback === this) advertising = set }
+                // Still the one asked for last: an older one's word is of no interest
+                val current = synchronized(this@Peripheral) { (advertisingCallback === this).also { if (it) advertising = set } }
+                if (current) listener.onAdvertising(status == ADVERTISE_SUCCESS)
             }
         }
         advertisingCallback = callback

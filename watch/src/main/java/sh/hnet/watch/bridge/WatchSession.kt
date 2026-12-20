@@ -117,6 +117,8 @@ private const val FORGET_DELIVERY_MS = 3_000L
  * state both ways, the time the watch asks for, the options the phone sets, forgetting (LOGIKA-2 §5, §6, §8).
  */
 class WatchSession(private val bridge: Bridge, private val socket: BluetoothSocket) {
+    /** The device at the channel's other end. */
+    val address: String = socket.remoteDevice.address
     private val context = bridge.context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Unhandled", e) })
     private val ids = AtomicLong()

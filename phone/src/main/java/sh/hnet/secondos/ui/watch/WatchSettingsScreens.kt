@@ -279,6 +279,7 @@ private fun AboutPage(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext as SecondOSApplication
     val record by app.link.record.collectAsState()
     val reported by app.link.options.collectAsState()
+    val time by app.link.timeStatus.collectAsState()
     var renaming by rememberSaveable { mutableStateOf(false) }
     val name = reported.firstOrNull { it.key == OptionKeys.WATCH_NAME }?.stringValue ?: record?.name.orEmpty()
     val locale = LocalConfiguration.current.locales[0]
@@ -313,6 +314,8 @@ private fun AboutPage(onBack: () -> Unit) {
             told(OptionKeys.ABOUT_SERIAL, R.drawable.ic_tag, R.string.watch_about_serial)
             told(OptionKeys.ABOUT_WIFI_MAC, R.drawable.ic_wifi, R.string.watch_about_wifi_mac)
             told(OptionKeys.ABOUT_BT_ADDRESS, R.drawable.ic_bluetooth, R.string.watch_about_bt_address)
+            // The zone the watch keeps and whether it follows the phone: here, not on the watch's main page (owner, 20 Dec 2026)
+            row { shapes -> InfoRow(shapes, R.drawable.ic_schedule, stringResource(R.string.label_time_zone_sync), timeLabel(time)) }
             // As the watch said it, and the time since it did; not without the watch – it may not be running at all
             if (options.connected) told(OptionKeys.ABOUT_UPTIME, R.drawable.ic_history, R.string.watch_about_uptime) {
                 uptimeText((it.numberValue ?: 0) + SystemClock.elapsedRealtime() - options.report.at, locale)

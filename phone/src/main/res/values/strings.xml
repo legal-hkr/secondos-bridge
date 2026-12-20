@@ -44,7 +44,6 @@
     <string name="label_not_connected">Not connected</string>
     <string name="label_out_of_range">Out of range</string>
     <string name="label_scanner_hint">The QR code on the watch’s screen</string>
-    <string name="label_software">Software</string>
     <string name="label_tap_to_wake">Screen tap</string>
     <string name="label_tap_to_wake_desc">Wakes the screen</string>
     <string name="label_time_zone_sync">Time and time zone</string>
@@ -81,7 +80,6 @@
     <string name="value_battery_charging">Battery: %d%%, charging</string>
     <string name="value_last_seen">Last seen: %s</string>
     <string name="value_later">Coming later</string>
-    <string name="value_secondos_version">SecondOS %s</string>
     <string name="value_time_from_phone">Time from the phone</string>
     <string name="value_today_at">today, %s</string>
     <string name="value_yesterday_at">yesterday, %s</string>

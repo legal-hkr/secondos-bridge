@@ -105,7 +105,6 @@ fun WatchScreen(
     val state by link.state.collectAsState()
     val record by link.record.collectAsState()
     val device by link.watchDevice.collectAsState()
-    val time by link.timeStatus.collectAsState()
     val faces by link.faces.collectAsState()
     val facesSpoken by link.facesSpoken.collectAsState()
     val choices by app.choices.state.collectAsState()
@@ -176,12 +175,9 @@ fun WatchScreen(
                 }
             }
             SettingsGroup(stringResource(R.string.header_watch)) {
-                // The watch's own settings, in the order of its Settings (owner, 19 Dec 2026)
+                // The watch's own settings, in the order of its Settings (owner, 19 Dec 2026). What the watch says of
+                // itself – its software, its time and zone – is in them, under "Informacje" (owner, 20 Dec 2026)
                 row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_settings, stringResource(R.string.title_settings), onClick = onOpenWatchSettings) }
-                row { shapes -> InfoRow(shapes, R.drawable.ic_schedule, stringResource(R.string.label_time_zone_sync), timeLabel(time)) }
-                row { shapes ->
-                    InfoRow(shapes, R.drawable.ic_deployed_code, stringResource(R.string.label_software), watch.systemVersion?.let { stringResource(R.string.value_secondos_version, it) } ?: "SecondOS")
-                }
             }
             // The page's one destructive action: the family's DestructiveButton (owner, 17 Dec 2026), not a list row
             DestructiveButton(stringResource(R.string.label_forget_watch), R.drawable.ic_link_off, { forgetting = true }, Modifier.padding(top = 8.dp))
@@ -317,9 +313,9 @@ private fun lastSeen(context: android.content.Context, time: Long): String {
     }
 }
 
-/** The time row (SPEC §4.7.3): the zone the watch keeps, and whether it follows the phone. */
+/** The time row of the watch's "Informacje" page: the zone the watch keeps, and whether it follows the phone. */
 @Composable
-private fun timeLabel(status: WatchTimeStatus?): String {
+internal fun timeLabel(status: WatchTimeStatus?): String {
     status ?: return stringResource(R.string.value_time_from_phone)
     val phone = ZoneId.systemDefault().id
     return if (status.zoneId == phone) stringResource(R.string.value_zone_same, phone) else stringResource(R.string.value_zone_watch, status.zoneId)

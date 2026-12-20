@@ -294,9 +294,8 @@
     <string name="msg_face_change_not_taken">The face didn’t accept the change.</string>
     <string name="msg_face_failed_edit">The watch didn’t start this face. It can’t be edited.</string>
 
-    <!-- Health Connect (SPEC §4.7.3, §4.15). The page shows no data, and it and its row are "Dane o zdrowiu", not the
-         handoff's "Zdrowie" (owner, 20 Dec 2026); the row's "Ostatnia synchronizacja: …" is the owner's wording too. Not
-         in the handoff, for the owner's review: value_health_no_data; desc_health_privacy_1 names what is written today -->
+    <!-- Health Connect (SPEC §4.7.3, §4.15). The page shows no data. The wording is the owner's (20 Dec 2026), not the
+         handoff's: the page and its row are "Dane o zdrowiu", and the texts speak of saving -->
     <string name="label_health">Health data</string>
     <string name="title_health">Health data</string>
     <string name="label_health_connect" translatable="false">Health Connect</string>

@@ -108,7 +108,7 @@ fun HealthPrivacyScreen(onBack: () -> Unit) {
     }
 }
 
-/** The switch's second line: "Zapisywanie wyłączone", "Brak uprawnień", "Zapisywanie, ostatnio: dziś, 10:40". */
+/** The switch's second line: unavailable, off, on without the permissions, on with nothing written yet, or when it last wrote. */
 private fun writingLabel(context: Context, state: HealthForwarding): String = when {
     !state.available -> context.getString(R.string.value_hc_unavailable)
     !state.wanted -> context.getString(R.string.value_not_writing)

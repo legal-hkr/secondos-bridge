@@ -79,7 +79,9 @@ fun HealthScreen(onBack: () -> Unit, onOpenPrivacy: () -> Unit, snackbars: Snack
                 )
             }
         }
-        SettingsGroup(stringResource(R.string.label_health_connect)) {
+        // No title over these two: the design's "Health Connect" would repeat the switch's name right above it, now
+        // that no rows of data stand between them (owner, 20 Dec 2026)
+        SettingsGroup {
             row { shapes -> SettingsLinkRow(shapes, R.drawable.ic_admin_panel_settings, stringResource(R.string.label_permissions), onClick = { openHealthConnect(context) }) }
             row { shapes -> SettingsNavigationRow(shapes, R.drawable.ic_policy, stringResource(R.string.label_health_privacy), onClick = onOpenPrivacy) }
         }

@@ -22,6 +22,7 @@ import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -32,7 +33,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -108,7 +112,7 @@ sealed interface LinkState {
     /** No watch added: the first run. */
     data object NoWatch : LinkState
 
-    /** The watch is away: not near, or not answering. */
+    /** The watch is away: not found when tried; the phone waits for it in the background. */
     data object Away : LinkState
 
     data object Connecting : LinkState
@@ -155,7 +159,8 @@ class WatchLink(
     private val bluetooth: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val cdm: CompanionDeviceManager = context.getSystemService(CompanionDeviceManager::class.java)
 
-    private val _state = MutableStateFlow<LinkState>(LinkState.Away)
+    // Not known yet: the first thing done is an attempt to connect, or finding that there is nothing to try
+    private val _state = MutableStateFlow<LinkState>(LinkState.Connecting)
     val state: StateFlow<LinkState> = _state.asStateFlow()
 
     val record: StateFlow<WatchRecord?> = store.watch.stateIn(scope, SharingStarted.Eagerly, null)
@@ -260,11 +265,38 @@ class WatchLink(
     /** Cuts the connection attempt under way: its blocking connect and reads end only by closing (review). */
     @Volatile private var abortAttempt: (() -> Unit)? = null
 
-    /** The system reports the watch near (companion presence). */
+    /**
+     * Direct attempts the loop may still make before it waits for the watch in the background (LOGIKA-6, D101). Given
+     * by a reason to think the watch is here: the system reports it near, its page is on screen, the link just
+     * dropped, Bluetooth came on, the app started. A direct attempt connects at once or is given up after half a
+     * minute; the wait in the background is the Bluetooth stack's own, ended by it when the watch comes into range –
+     * whatever the system says of the watch's presence, and however long it takes.
+     */
+    private val directLeft = AtomicInteger(1)
+
+    /**
+     * Something outside the loop gave a reason to try directly now – the system's report, the watch's page, Bluetooth
+     * coming on: the loop's wait in the background, or its pause between attempts, is cut short for it.
+     */
+    private val hurry = AtomicBoolean()
+
+    /** The watch's page came on screen: someone is looking, and waits for the link. */
+    private val looked = AtomicBoolean()
+
+    /** The system's last word on the watch being near: only its appearing is a reason to try, not the word repeated. */
     @Volatile private var near = false
 
-    /** The app is on screen: it tries even without the system's presence report. */
-    @Volatile private var visible = false
+    /** [wake] asks the running loop to look again: at [hurry], and at whether there is anything to try at all. */
+    private val kicks = Channel<Unit>(Channel.CONFLATED)
+
+    /** The attempt under way was cut short for such a look: no failure. */
+    private val cut = AtomicBoolean()
+
+    /** The attempt under way got as far as a connection to the watch. */
+    @Volatile private var linkMade = false
+
+    /** When the session under way came up – the watch authenticated, hello both ways; 0 for an attempt that hasn't got there. */
+    @Volatile private var sessionUpAt = 0L
 
     /** A pairing runs (or hands its session over): the loop stays out of its way. */
     @Volatile internal var pairing = false
@@ -281,7 +313,14 @@ class WatchLink(
     init {
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) = wake()
+            override fun onReceive(c: Context, intent: Intent) {
+                // Bluetooth came on: the watch may well be here
+                if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR) == BluetoothAdapter.STATE_ON) {
+                    directLeft.set(1)
+                    hurry.set(true)
+                }
+                wake()
+            }
         }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch { store.watch.collect { wake() } }
         scope.launch {
@@ -301,37 +340,58 @@ class WatchLink(
         }
     }
 
+    /** The system reports the watch near or gone (companion presence): near, a reason to try directly – the wait in the background doesn't depend on it. */
     fun onPresence(isNear: Boolean) {
+        val appeared = isNear && !near
         near = isNear
         if (isNear) refusedHint = false
+        // The system reports our own connection as the watch being near too – while it is being made, and after it
+        // is gone: only a watch that appears while there is no connection, and the last attempt made none, is a
+        // reason to try directly (review: the report of an attempt's own connection hurried the next one, without end)
+        if (appeared && session == null && !linkMade) {
+            directLeft.set(DIRECT_ATTEMPTS)
+            hurry.set(true)
+        }
         Log.i(TAG, "Watch ${if (isNear) "near" else "away"}")
-        // A watch coming near may have been updated: a version mismatch is checked again
-        if (isNear && _state.value is LinkState.Mismatch) _state.value = LinkState.Away
+        // A watch that appears may have been updated: a version mismatch is checked again, once, by a direct attempt.
+        // Not for every report of it being near: the end of the attempt's own connection is one too, and the two
+        // connected and parted every few seconds without end (review)
+        if (appeared && _state.value is LinkState.Mismatch) {
+            directLeft.set(1)
+            _state.value = LinkState.Connecting
+        }
         wake()
     }
 
+    /** The watch's page came on screen: whoever looks at it wants the link now, so the loop tries directly. */
     fun onVisible(isVisible: Boolean) {
-        visible = isVisible
         if (isVisible) {
             refusedHint = false
+            directLeft.set(DIRECT_ATTEMPTS)
+            hurry.set(true)
+            looked.set(true)
             wake()
         }
     }
 
-    /** Re-evaluates: starts the connection loop when it should run, sets the idle state when it shouldn't. */
+    /**
+     * Re-evaluates: starts the connection loop when it should run – whenever there is a watch to connect to –, sets
+     * the idle state when it shouldn't, and has a running loop look again: its wait or its pause ends early when
+     * there is a reason for a direct attempt ([hurry]), or nothing to try any more.
+     */
     @SuppressLint("MissingPermission") // idleState() checks the nearby-devices permission before the loop starts
     fun wake() {
         scope.launch {
             lifecycle.withLock {
-                if (loop?.isActive == true || session != null || pairing || forgetting) return@withLock
+                if (session != null || pairing || forgetting) return@withLock
                 val watch = store.current()
                 val idle = idleState(watch)
-                if (idle != null) {
-                    _state.value = idle
+                if (loop?.isActive == true) {
+                    kicks.trySend(Unit)
                     return@withLock
                 }
-                if (!near && !visible) {
-                    _state.value = LinkState.Away
+                if (idle != null) {
+                    _state.value = idle
                     return@withLock
                 }
                 loop = scope.launch { connectLoop() }
@@ -349,21 +409,33 @@ class WatchLink(
         else -> null
     }
 
+    /**
+     * Connects to the watch, again and again, for as long as there is one to connect to: directly while there is a
+     * reason to think it is here, else waiting for it in the background. It never gives the watch up for the system
+     * to bring back (LOGIKA-6: after a link dropped, one failed attempt left everything to the system's report).
+     */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private suspend fun connectLoop() {
-        var backoff = 1_000L
+        var backoff = FIRST_BACKOFF
         while (true) {
             val watch = store.current()
             idleState(watch)?.let { _state.value = it; return }
-            if (!near && !visible) {
-                _state.value = LinkState.Away
-                return
-            }
-            _state.value = LinkState.Connecting
+            // Before the attempts left are read: a reason given from here on is one for the wait that follows
+            hurry.set(false)
+            looked.set(false)
+            val direct = directLeft.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0
+            _state.value = if (direct) LinkState.Connecting else LinkState.Away
+            cut.set(false)
+            linkMade = false
+            sessionUpAt = 0
             val outcome = try {
-                connectOnce(watch!!)
+                connectOnce(watch!!, background = !direct)
             } catch (e: CancellationException) {
-                throw e
+                // The loop's own end is passed on. A step of the attempt that ran out of time is a failure like any
+                // other: passed on too, it ended the loop for good, without a word (review)
+                currentCoroutineContext().ensureActive()
+                Log.i(TAG, "Connection failed: timed out")
+                Outcome.FAILED
             } catch (e: HandshakeRefused) {
                 Log.i(TAG, "Refused: ${e.reason}")
                 if (e.reason == RefusalReason.NOT_PAIRED) Outcome.REFUSED else Outcome.FAILED
@@ -383,43 +455,89 @@ class WatchLink(
                     return
                 }
                 Outcome.MISMATCH -> return
-                Outcome.ENDED -> {
-                    // A long session ended: back at once; one that ended quickly counts as a failure (review)
-                    if (SystemClock.elapsedRealtime() - lastSessionStart < SHORT_SESSION_MS) {
-                        delay(backoff)
-                        backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
-                    } else {
-                        backoff = 1_000L
-                    }
-                }
-                Outcome.FAILED -> {
-                    if (!near) {
-                        // On screen only: one attempt, then the watch counts as away until the system says otherwise
-                        if (!visible || backoff > MAX_VISIBLE_BACKOFF) {
-                            _state.value = LinkState.Away
-                            return
+                Outcome.ENDED, Outcome.FAILED -> {
+                    val up = sessionUpAt
+                    when {
+                        // A session that lasted ended: the watch may still be here, so one direct attempt at once,
+                        // then the wait. One that ended quickly, or never came up, counts as a failure (review)
+                        outcome == Outcome.ENDED && up != 0L && SystemClock.elapsedRealtime() - up >= SHORT_SESSION_MS -> {
+                            backoff = FIRST_BACKOFF
+                            directLeft.set(1)
+                        }
+                        // Cut short for another look: no failure
+                        cut.get() -> backoff = FIRST_BACKOFF
+                        // A direct attempt found no watch, and it was the last: the wait in the background follows
+                        // at once – that is the patient one, and while the loop pauses nothing listens for the watch
+                        direct && outcome == Outcome.FAILED && !linkMade && directLeft.get() == 0 -> Unit
+                        // Anything else is paused after, longer each time: a connection that is made and doesn't
+                        // hold, or a wait the stack refuses, must not spin
+                        else -> {
+                            // A long pause is no connecting: said as it is, so that the phone tells of the missing link
+                            if (backoff >= LONG_PAUSE_MS) _state.value = LinkState.Away
+                            pause(backoff)
+                            backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
                         }
                     }
-                    delay(backoff)
-                    backoff = (backoff * 2).coerceAtMost(MAX_BACKOFF)
                 }
             }
         }
     }
 
+    /**
+     * Waits before the next attempt. Having nothing left to try ends the wait early, and so does someone looking at
+     * the watch's page; a reason to try directly does only when the last attempt made no connection – after one that
+     * was made and didn't hold the pause is the point, and the system's report of that very connection no reason.
+     */
+    private suspend fun pause(ms: Long) {
+        val held = linkMade
+        suspend fun over() = idleState(store.current()) != null || looked.get() || (!held && hurry.get())
+        // What came while the attempt ran: its kick is spent already
+        if (over()) return
+        withTimeoutOrNull(ms) {
+            for (kick in kicks) if (over()) break
+        }
+    }
+
     private enum class Outcome { ENDED, FAILED, FORGOTTEN, REFUSED, MISMATCH }
 
-    @Volatile private var lastSessionStart = 0L
-
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    private suspend fun connectOnce(watch: WatchRecord): Outcome {
+    private suspend fun connectOnce(watch: WatchRecord, background: Boolean): Outcome {
         val adapter = bluetooth ?: throw IOException("No Bluetooth")
         val device = adapter.getRemoteDevice(watch.deviceAddress.uppercase())
-        val gatt = GattLink.connect(context, device)
-        // Set from the I/O thread, read by forget()'s: an atomic, not a captured var (review)
+        // Set from the I/O thread, read by forget()'s: atomics, not captured vars (review)
         val socket = AtomicReference<BluetoothSocket?>()
-        abortAttempt = { socket.get()?.close(); gatt.close() }
+        val made = AtomicReference<GattLink?>()
+        abortAttempt = { socket.get()?.close(); made.get()?.close() }
         try {
+            val gatt = coroutineScope {
+                // While the connection is waited for, [wake] may have the loop look again: with nothing left to try
+                // (Bluetooth went off) the wait ends; so does the one in the background when there is a reason for a
+                // direct attempt. A look that finds neither changes nothing
+                val looking = launch {
+                    for (kick in kicks) {
+                        if (idleState(store.current()) != null || (background && hurry.get())) {
+                            cut.set(true)
+                            made.get()?.close()
+                            break
+                        }
+                    }
+                }
+                try {
+                    // Cut before the link was there to close: closed as it comes
+                    GattLink.connect(context, device, background) { link ->
+                        made.set(link)
+                        if (cut.get()) link.close()
+                    }
+                } finally {
+                    looking.cancel()
+                }
+            }
+            linkMade = true
+            if (background) {
+                // The watch came into range: from here on as any attempt – and should this one fail, the next is direct
+                _state.value = LinkState.Connecting
+                directLeft.compareAndSet(0, 1)
+            }
             ensureBond(context, device)
             val start = gatt.readStart()
             val open = gatt.openChannel(start.psm) { socket.set(it) }
@@ -431,7 +549,6 @@ class WatchLink(
                 open.close()
             }
             try {
-                lastSessionStart = SystemClock.elapsedRealtime()
                 val channel = StreamFrameChannel(open.inputStream, open.outputStream) { open.close() }
                 val secure = withContext(Dispatchers.IO) { PhoneHandshake.session(channel, keys.phoneKey(), watch.watchKey, random) }
                 return runSession(secure, gatt, emptyList(), onAuthenticated = { watchdog.cancel() })
@@ -441,7 +558,7 @@ class WatchLink(
         } finally {
             abortAttempt = null
             socket.get()?.close()
-            gatt.close()
+            made.get()?.close()
         }
     }
 
@@ -455,6 +572,8 @@ class WatchLink(
         val result = runCatchingSession { runSession(secure, gatt, emptyList(), remoteHello, onStarted = { pairing = false }) }
         if (result == Outcome.FORGOTTEN) store.update { it.copy(forgottenByWatch = true) }
         gatt.close()
+        // As after any session: the watch may still be here
+        directLeft.set(1)
         wake()
     }
 
@@ -482,6 +601,12 @@ class WatchLink(
         optionsStale()
         blobs.onSession()
         onStarted()
+        // The connection under the channel is gone when the Bluetooth stack says so, whatever the channel's reader
+        // has noticed by then: the session ends with it (LOGIKA-6)
+        val linkGone = scope.launch {
+            gatt.disconnected.await()
+            current.cut()
+        }
         try {
             val local = localHello()
             if (helloAlready == null) current.send(local)
@@ -525,6 +650,7 @@ class WatchLink(
         } catch (e: IOException) {
             return Outcome.ENDED
         } finally {
+            linkGone.cancel()
             current.close()
             if (session === current) session = null
             optionsStale()
@@ -544,6 +670,7 @@ class WatchLink(
                 lastSeen = System.currentTimeMillis(),
             )
         }
+        sessionUpAt = SystemClock.elapsedRealtime()
         _state.value = LinkState.Connected
         Log.i(TAG, "Connected")
     }
@@ -884,6 +1011,9 @@ class WatchLink(
             }
         }
 
+        /** Cuts the channel under the session: its reader ends the session, as when the watch closed it. */
+        fun cut() = secure.close()
+
         fun close() {
             receivers.forEach { context.unregisterQuietly(it) }
             receivers = emptyList()
@@ -904,7 +1034,13 @@ class WatchLink(
         private const val HANDSHAKE_TIMEOUT_MS = 30_000L
         private const val SHORT_SESSION_MS = 10_000L
         private const val FORGET_DELIVERY_MS = 3_000L
+        private const val FIRST_BACKOFF = 1_000L
         private const val MAX_BACKOFF = 60_000L
-        private const val MAX_VISIBLE_BACKOFF = 4_000L
+
+        /** A pause from which on the loop no longer counts as connecting: several attempts failed in a row. */
+        private const val LONG_PAUSE_MS = 8_000L
+
+        /** Direct attempts for a watch reported near, or looked at: a second one for a first that failed at once, as they sometimes do. */
+        private const val DIRECT_ATTEMPTS = 2
     }
 }

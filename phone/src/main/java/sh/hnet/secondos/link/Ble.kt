@@ -15,7 +15,9 @@ import android.content.IntentFilter
 import androidx.annotation.RequiresPermission
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -38,10 +40,11 @@ class LinkFailure(val reason: Reason, message: String, cause: Throwable? = null)
  * characteristic: the core version and the channel's PSM.
  */
 class GattLink private constructor(private val device: BluetoothDevice) : BluetoothGattCallback() {
-    private var gatt: BluetoothGatt? = null
+    // Written by whoever uses the link, read by the stack's callbacks and by whoever closes it
+    @Volatile private var gatt: BluetoothGatt? = null
     private val connected = CompletableDeferred<Unit>()
-    private var discovered: CompletableDeferred<Boolean>? = null
-    private var read: CompletableDeferred<ByteArray?>? = null
+    @Volatile private var discovered: CompletableDeferred<Boolean>? = null
+    @Volatile private var read: CompletableDeferred<ByteArray?>? = null
 
     /** Completes when the connection drops, at any time after it was made. */
     val disconnected = CompletableDeferred<Unit>()
@@ -51,9 +54,10 @@ class GattLink private constructor(private val device: BluetoothDevice) : Blueto
             connected.complete(Unit)
         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
             connected.completeExceptionally(LinkFailure(LinkFailure.Reason.NOT_FOUND, "GATT connection failed ($status)"))
+            // Before those who wait are told: whoever comes to wait from here on sees it first (readStart; review)
+            disconnected.complete(Unit)
             discovered?.complete(false)
             read?.complete(null)
-            disconnected.complete(Unit)
         }
     }
 
@@ -69,14 +73,19 @@ class GattLink private constructor(private val device: BluetoothDevice) : Blueto
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     suspend fun readStart(): StartInfo {
         val g = gatt ?: throw IOException("Not connected")
+        // A step that takes too long fails as any other does: a timeout that cancels would pass for the caller's own
+        // end, and ended the connection loop for good (review)
         val services = CompletableDeferred<Boolean>().also { discovered = it }
+        // Gone before anyone waited here: the callback found nobody to tell
+        if (disconnected.isCompleted) throw IOException("Not connected")
         if (!g.discoverServices()) throw IOException("Discovery not started")
-        withTimeout(TIMEOUT_MS) { if (!services.await()) throw IOException("Discovery failed") }
+        if (withTimeoutOrNull(TIMEOUT_MS) { services.await() } != true) throw IOException("Discovery failed")
         val characteristic = g.getService(BridgeUuids.SERVICE)?.getCharacteristic(BridgeUuids.START)
             ?: throw LinkFailure(LinkFailure.Reason.NOT_FOUND, "Not a SecondOS watch")
         val value = CompletableDeferred<ByteArray?>().also { read = it }
+        if (disconnected.isCompleted) throw IOException("Not connected")
         if (!g.readCharacteristic(characteristic)) throw IOException("Read not started")
-        val bytes = withTimeout(TIMEOUT_MS) { value.await() } ?: throw IOException("Read failed")
+        val bytes = withTimeoutOrNull(TIMEOUT_MS) { value.await() } ?: throw IOException("Read failed")
         return StartInfo.decode(bytes) ?: throw IOException("Bad start characteristic")
     }
 
@@ -106,12 +115,16 @@ class GattLink private constructor(private val device: BluetoothDevice) : Blueto
         socket
     }
 
+    /** Ends the connection, or the wait for it: whoever waits is told it won't come. */
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     fun close() {
         gatt?.disconnect()
         gatt?.close()
         gatt = null
+        connected.completeExceptionally(LinkFailure(LinkFailure.Reason.NOT_FOUND, "Closed"))
         disconnected.complete(Unit)
+        discovered?.complete(false)
+        read?.complete(null)
     }
 
     companion object {
@@ -119,12 +132,25 @@ class GattLink private constructor(private val device: BluetoothDevice) : Blueto
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private val executor = Executors.newSingleThreadExecutor()
 
+        /**
+         * Connects to the watch: now, giving up after [CONNECT_TIMEOUT_MS]; or, in the [background], whenever the
+         * watch comes into range – then this returns only once it has, or [close] was called on the link, which
+         * [onCreated] hands out before the wait.
+         */
         @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-        suspend fun connect(context: Context, device: BluetoothDevice): GattLink {
+        suspend fun connect(context: Context, device: BluetoothDevice, background: Boolean = false, onCreated: (GattLink) -> Unit = {}): GattLink {
             val link = GattLink(device)
-            link.gatt = Platform.connectGatt(context, device, executor, link) ?: throw LinkFailure(LinkFailure.Reason.NOT_FOUND, "connectGatt failed")
+            link.gatt = Platform.connectGatt(context, device, executor, link, background) ?: throw LinkFailure(LinkFailure.Reason.NOT_FOUND, "connectGatt failed")
+            onCreated(link)
             try {
-                withTimeout(CONNECT_TIMEOUT_MS) { link.connected.await() }
+                if (background) link.connected.await() else withTimeout(CONNECT_TIMEOUT_MS) { link.connected.await() }
+            } catch (e: TimeoutCancellationException) {
+                link.close()
+                throw LinkFailure(LinkFailure.Reason.NOT_FOUND, "Watch not found", e)
+            } catch (e: CancellationException) {
+                // The caller's own end: not a watch that wasn't found
+                link.close()
+                throw e
             } catch (e: Exception) {
                 link.close()
                 throw if (e is LinkFailure) e else LinkFailure(LinkFailure.Reason.NOT_FOUND, "Watch not found", e)

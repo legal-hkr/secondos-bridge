@@ -5,17 +5,21 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.RemoteInput
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.content.Context
 import android.net.Uri
 import android.graphics.Bitmap
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.RankingMap
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CancellationException
@@ -70,6 +74,18 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
 
     /** The keys the watch has been sent in this session. */
     private val onWatch = HashSet<String>()
+
+    /**
+     * What came, or changed, while there was no link to the watch and nobody at the phone to see it (owner, 20 Dec
+     * 2026; LOGIKA-6): once the link is back the watch has it – as everything the phone shows then – and says so.
+     */
+    private val missed = HashSet<String>()
+
+    /** When the whole set last went to the watch in the session that is up (elapsed time); 0 without one. */
+    private var sentAllAt = 0L
+
+    /** When a notification last went to the watch with its alert, by key (elapsed time): one that went as the link was dying may never have arrived. */
+    private val alerted = HashMap<String, Long>()
     private var send: (suspend (Message) -> Unit)? = null
 
     /** The session, whether or not it wants notifications: the quick replies go to it all the same. */
@@ -81,6 +97,14 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     private val delayed = HashMap<String, Job>()
 
     init {
+        // Someone is at the phone – unlocked it, or its screen came on with nothing to unlock: what came meanwhile is
+        // before their eyes there, and no news for the watch any more (D46; owner, 20 Dec 2026)
+        val used = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                post { if (phoneInUse()) missed.clear() }
+            }
+        }
+        ContextCompat.registerReceiver(context, used, IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_ON) }, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch {
             // The user's choices first: before they are read nothing is known to be allowed (review: a listener bound at
             // the process's start saw every app as switched off, and the watch was sent an empty set)
@@ -135,6 +159,8 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         val known = current[notification.key]
         if (known == notification) return@post
         current[notification.key] = notification
+        // No watch to tell, and the phone's user doesn't see it there (D46): told when the watch is back
+        if (session == null && !phoneInUse()) missed += notification.key
         if (notification.key in onWatch) sendPaced(notification.key) else reconcile(news = notification.key)
     }
 
@@ -163,6 +189,8 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         current.clear()
         current.putAll(next)
         pictured.keys.retainAll(next.keys)
+        missed.retainAll(next.keys)
+        alerted.keys.retainAll(next.keys)
     }
 
     // ---- The session ----
@@ -173,12 +201,27 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         session = send
         if (started) sendReplies()
         this.send = if (wanted) send else null
-        if (wanted) sendAll()
+        // A watch that takes no notifications from the phone is owed none
+        if (wanted) sendAll() else missed.clear()
     }
 
     fun onSessionEnded(send: suspend (Message) -> Unit) = post {
+        if (session === send) {
+            settleMissed()
+            sentAllAt = 0
+            // What went with its alert as the link was dying may never have arrived: owed again (the watch makes
+            // nothing of a notification it has already, sent a second time)
+            val now = SystemClock.elapsedRealtime()
+            alerted.forEach { (key, at) -> if (now - at <= DYING_MS && key in current) missed += key }
+            alerted.clear()
+        }
         if (this.send === send) this.send = null
         if (session === send) session = null
+    }
+
+    /** What was missed counts as told once the session has held for a while after the set went: one that died under it may have delivered nothing (review). */
+    private fun settleMissed() {
+        if (sentAllAt != 0L && SystemClock.elapsedRealtime() - sentAllAt >= HELD_MS) missed.clear()
     }
 
     private suspend fun sendReplies() {
@@ -263,16 +306,30 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     /** The newest [NotificationLimits.SHOWN]: what the watch has room for. */
     private fun window(): List<PhoneNotification> = current.values.sortedByDescending { it.postTime }.take(NotificationLimits.SHOWN)
 
-    /** A session starts, or everything changed: the whole set, without alerting. */
+    /**
+     * A session starts, or everything changed: the whole set, without alerting – but for what came while the watch
+     * was away and nobody saw on the phone. That is news to the watch's wearer: the newest of it that makes itself
+     * heard on the watch alerts, once for them all (several arriving together would each buzz); the others arrive
+     * quietly beside it.
+     */
     private suspend fun sendAll() {
         if (send == null) return
+        settleMissed()
         delayed.values.forEach { it.cancel() }
         delayed.clear()
         lastSent.clear()
+        val had = HashSet(onWatch)
         onWatch.clear()
         val window = window()
         trySend(NotificationSet(window.map { it.key }))
-        window.forEach { sendNow(it.key, silent = true) }
+        // Not one of low importance, which is silent on the watch as on the phone, nor a change of one the watch has
+        // and was to alert for once only: neither would be heard, and the alert would be spent on it (review)
+        val news = window
+            .filter { it.key in missed && it.importance >= NotificationManager.IMPORTANCE_DEFAULT && !(it.alertOnce && it.key in had) }
+            .maxByOrNull { it.postTime }
+            ?.key
+        window.forEach { sendNow(it.key, silent = it.key != news) }
+        sentAllAt = SystemClock.elapsedRealtime()
     }
 
     /**
@@ -294,7 +351,11 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         val notification = current[key] ?: return
         lastSent[key] = System.currentTimeMillis()
         // Quiet while the phone is in use (D46): its user sees the notification there
-        if (trySend(NotificationPosted(notification, silent || phoneInUse()))) onWatch += key
+        val quiet = silent || phoneInUse()
+        if (trySend(NotificationPosted(notification, quiet))) {
+            onWatch += key
+            if (!quiet) alerted[key] = SystemClock.elapsedRealtime()
+        }
     }
 
     /** The screen is on and unlocked. */
@@ -323,6 +384,8 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         delayed.remove(key)?.cancel()
         lastSent.remove(key)
         pictured.remove(key)
+        missed.remove(key)
+        alerted.remove(key)
         if (current.remove(key) == null) return
         if (onWatch.remove(key)) trySend(NotificationRemoved(key))
         // Room for an older one
@@ -441,6 +504,12 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     companion object {
         private const val TAG = "NotificationRelay"
         private const val UPDATE_INTERVAL_MS = 500L
+
+        /** A session that lasted this long after the set went has delivered it. */
+        private const val HELD_MS = 10_000L
+
+        /** How long before a session's end what was sent may have gone into a link already dead: both sides notice a lost link only after a while. */
+        private const val DYING_MS = 30_000L
 
         /** The app has notification access (the watch role grants it at pairing; the user can take it away). */
         fun hasAccess(context: Context): Boolean = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)

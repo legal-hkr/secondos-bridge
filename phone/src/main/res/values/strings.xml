@@ -169,6 +169,7 @@
     <string name="label_move_to_top">Move to top</string>
     <string name="label_move_to_bottom">Move to bottom</string>
     <!-- The notification that opens what an action run on the watch opens (D56): its channel's name -->
+    <string name="channel_link">Watch connection</string>
     <string name="channel_open_on_phone">Open on phone</string>
 
     <!-- Backup and restore, Reset (SPEC §4.12.4, §4.12.6; the family's pages and wording, from News) -->

@@ -4,6 +4,7 @@ import android.app.Application
 import sh.hnet.secondos.backup.BackupManager
 import sh.hnet.secondos.link.BlobStore
 import sh.hnet.secondos.link.KeyVault
+import sh.hnet.secondos.link.LinkNotice
 import sh.hnet.secondos.link.Pairing
 import sh.hnet.secondos.link.WatchLink
 import sh.hnet.secondos.link.WatchStore
@@ -52,6 +53,7 @@ class SecondOSApplication : Application() {
         media = MediaRelay(this, icons, blobs, scope)
         dnd = PhoneDnd(this, choices, scope)
         link = WatchLink(this, store, keys, notifications, dnd, media)
+        LinkNotice(this, link.state, scope)
         backup = BackupManager(this, choices, replies, link, scope)
         pairing = Pairing(this, store, keys, link)
     }

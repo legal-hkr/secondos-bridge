@@ -234,7 +234,7 @@ object OptionKeys {
     const val ALWAYS_ON = "always_on"
     const val BRIGHTNESS_AUTO = "display_brightness_auto"
 
-    /** A step of [OptionValue.numberChoices]: with manual brightness tenths of the full, with automatic the adjustment – the middle of the steps is none. */
+    /** A step of [OptionValue.numberChoices], tenths of the full: manual brightness's level. With automatic brightness the watch tells what that last chose and takes none ([OptionValue.writable] false). */
     const val BRIGHTNESS = "display_brightness"
 
     /** Milliseconds. */

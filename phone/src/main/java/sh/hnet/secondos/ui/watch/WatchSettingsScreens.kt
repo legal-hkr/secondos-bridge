@@ -141,14 +141,14 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (
             }
         }
         WatchPage.DISPLAY -> WatchOptionsPage(stringResource(R.string.label_watch_display), onBack) { options ->
-            val automatic = options[OptionKeys.BRIGHTNESS_AUTO]?.boolValue == true
             // First on the page, above the brightness, as on the watch (owner)
             SettingsGroup {
                 switch(options, OptionKeys.ALWAYS_ON, R.drawable.ic_visibility, R.string.label_always_on)
             }
             SettingsGroup(stringResource(R.string.watch_brightness)) {
                 switch(options, OptionKeys.BRIGHTNESS_AUTO, R.drawable.ic_brightness_auto, R.string.watch_brightness_auto)
-                // A slider needs steps between its ends; it moves over the watch's steps by their place, whatever their numbers
+                // A slider needs steps between its ends; it moves over the watch's steps by their place, whatever their numbers.
+                // With automatic brightness the watch only tells its level (not writable): the slider is off
                 options[OptionKeys.BRIGHTNESS]?.takeIf { it.numberChoices.size > 2 }?.let { option ->
                     row { shapes ->
                         val steps = option.numberChoices
@@ -160,7 +160,7 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (
                             saved = steps.indexOf(option.numberValue).coerceAtLeast(0).toFloat(),
                             range = 0f..steps.lastIndex.toFloat(),
                             steps = steps.size - 2,
-                            valueText = { brightnessText(place(it), steps.size, automatic, locale) },
+                            valueText = { brightnessText(place(it), steps.size, locale) },
                             onChange = { options.set(option.key, null, null, steps[place(it)]) },
                             enabled = options.canSet(option),
                             // Back to the watch's level with every report: a change the watch didn't take, or never got
@@ -553,19 +553,8 @@ internal fun NotConnectedLine() {
 
 // ---- Values as the watch writes them ----
 
-/**
- * A brightness step by its [place] among [count]: with manual brightness the share of the full ("60%"); with automatic the adjustment, the middle
- * step being none ("−4" … "0" … "+5", a typographic minus) – the watch's own two readings of its one level.
- */
-private fun brightnessText(place: Int, count: Int, automatic: Boolean, locale: Locale): String {
-    if (!automatic) return NumberFormat.getPercentInstance(locale).format((place + 1) / count.toDouble())
-    val offset = place + 1 - count / 2
-    return when {
-        offset == 0 -> "0"
-        offset > 0 -> "+$offset"
-        else -> "−${-offset}"
-    }
-}
+/** A brightness step by its [place] among [count]: the share of the full ("60%"). */
+private fun brightnessText(place: Int, count: Int, locale: Locale): String = NumberFormat.getPercentInstance(locale).format((place + 1) / count.toDouble())
 
 /** "15 s", "1 min". */
 @Composable

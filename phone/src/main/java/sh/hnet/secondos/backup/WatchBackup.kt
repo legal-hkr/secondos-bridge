@@ -140,9 +140,11 @@ object WatchBackup {
     /**
      * What restoring [backup] to a watch that reports [current] takes. A file is whatever someone put in it: keys a
      * backup keeps, each once, no more than a watch could have; a value only of the kind the watch has for that
-     * option, and one of those it offers. The brightness mode goes before the level, which means another thing in
-     * each mode: with the mode changing, the level is sent whatever the watch's is now – and a level whose mode the
-     * backup doesn't say, or the watch doesn't take, isn't restored at all.
+     * option, and one of those it offers. The brightness mode goes before the level, which is manual brightness's
+     * alone: a watch whose brightness is automatic tells its level without taking one, so the level is judged by the
+     * mode the watch will be in, and with the mode changing it is sent whatever the watch's is now. A level beside
+     * automatic brightness (older backups kept a correction there, which watches no longer have) is no part of the
+     * backup; one whose mode the backup doesn't say, or the watch doesn't take, isn't restored.
      */
     fun plan(backup: WatchBackupFile, current: List<OptionValue>): WatchRestorePlan {
         val wanted = ArrayList<WatchBackupOption>()
@@ -158,9 +160,12 @@ object WatchBackup {
         var mode: Boolean? = null
         var modeChanges = false
         for (option in options) {
+            val level = option.key == OptionKeys.BRIGHTNESS
+            if (level && mode == true) continue
             val now = current.firstOrNull { it.key == option.key }
-            var value = if (now == null || !now.available || !now.writable) null else value(option, now)
-            if (option.key == OptionKeys.BRIGHTNESS && mode == null) value = null
+            val taken = now != null && now.available && (now.writable || (level && mode == false))
+            var value = if (now == null || !taken) null else value(option, now)
+            if (level && mode == null) value = null
             if (now == null || value == null) {
                 left += option.key
                 continue
@@ -171,7 +176,7 @@ object WatchBackup {
                 mode = value.bool
                 modeChanges = !same
             }
-            if (!same || (option.key == OptionKeys.BRIGHTNESS && modeChanges)) changes += SetOption(value.key, value.bool, value.string, value.number)
+            if (!same || (level && modeChanges)) changes += SetOption(value.key, value.bool, value.string, value.number)
         }
         return WatchRestorePlan(wanted, changes, left)
     }

@@ -73,7 +73,8 @@ class BackupTest {
     private fun now(vararg changed: OptionValue): List<OptionValue> {
         val base = listOf(
             OptionValue("display_brightness_auto", boolValue = true),
-            OptionValue("display_brightness", numberValue = 7, numberChoices = (1L..10L).toList()),
+            // Automatic brightness: the watch tells its level and takes none
+            OptionValue("display_brightness", numberValue = 7, numberChoices = (1L..10L).toList(), writable = false),
             OptionValue("display_timeout", numberValue = 15_000, numberChoices = listOf(10_000, 15_000, 30_000, 60_000)),
             OptionValue("language", stringValue = "en-US", stringChoices = listOf("en-US", "pl-PL")),
             OptionValue("wrist_raise", boolValue = true),
@@ -91,13 +92,16 @@ class BackupTest {
 
     @Test fun aWatchBackupKeepsWhatThePhoneCanChange() {
         val kept = WatchBackup.snapshot(now())
-        assertEquals(listOf("display_brightness_auto", "display_brightness", "display_timeout", "language", "wrist_raise"), kept.map { it.key })
-        assertEquals(WatchBackupOption("display_timeout", number = 15_000), kept[2])
+        // Not the level of a watch whose brightness is automatic: there is none to bring back
+        assertEquals(listOf("display_brightness_auto", "display_timeout", "language", "wrist_raise"), kept.map { it.key })
+        assertEquals(WatchBackupOption("display_timeout", number = 15_000), kept[1])
+        val manual = WatchBackup.snapshot(now(OptionValue("display_brightness_auto", boolValue = false), OptionValue("display_brightness", numberValue = 7, numberChoices = (1L..10L).toList())))
+        assertEquals(listOf("display_brightness_auto", "display_brightness", "display_timeout", "language", "wrist_raise"), manual.map { it.key })
     }
 
     @Test fun aRestoreSendsOnlyWhatDiffersTheModeBeforeTheLevel() {
         val plan = WatchBackup.plan(watch, now())
-        // The level is the same number, but of the other mode: sent after the mode
+        // The level is the same number, but the watch's is automatic brightness's: sent after the mode
         assertEquals(listOf("display_brightness_auto", "display_brightness", "display_timeout", "language"), plan.changes.map { it.key })
         assertEquals(5, plan.wanted.size)
         assertTrue(plan.left.isEmpty())
@@ -131,20 +135,31 @@ class BackupTest {
         assertEquals(listOf("display_timeout"), WatchBackup.missing(plan.wanted, after))
     }
 
-    @Test fun theLevelIsRestoredOnlyIntoItsOwnMode() {
+    @Test fun theLevelIsRestoredOnlyWithManualBrightness() {
         fun file(vararg options: WatchBackupOption) = watch.copy(options = options.toList())
         val level = WatchBackupOption("display_brightness", number = 3)
-        // Automatic in the backup, manual on the watch: the mode, then the level
-        val toAutomatic = WatchBackup.plan(file(level, WatchBackupOption("display_brightness_auto", bool = true)), now(OptionValue("display_brightness_auto", boolValue = false)))
-        assertEquals(listOf("display_brightness_auto", "display_brightness"), toAutomatic.changes.map { it.key })
-        // The same mode: only the level, which differs
-        assertEquals(listOf("display_brightness"), WatchBackup.plan(file(level, WatchBackupOption("display_brightness_auto", bool = true)), now()).changes.map { it.key })
-        // No mode in the backup: the level could mean either thing
-        val alone = WatchBackup.plan(file(level), now())
+        val manualNow = arrayOf(OptionValue("display_brightness_auto", boolValue = false), OptionValue("display_brightness", numberValue = 7, numberChoices = (1L..10L).toList()))
+        // Automatic in the backup, manual on the watch: the mode alone – a level beside it (an older backup's correction) isn't even counted
+        val toAutomatic = WatchBackup.plan(file(level, WatchBackupOption("display_brightness_auto", bool = true)), now(*manualNow))
+        assertEquals(listOf("display_brightness_auto"), toAutomatic.changes.map { it.key })
+        assertEquals(1, toAutomatic.wanted.size)
+        assertTrue(toAutomatic.left.isEmpty())
+        // Automatic in both: nothing
+        val automatic = WatchBackup.plan(file(level, WatchBackupOption("display_brightness_auto", bool = true)), now())
+        assertTrue(automatic.changes.isEmpty())
+        assertTrue(automatic.left.isEmpty())
+        // Manual in the backup, automatic on the watch, which takes no level now: the mode, then the level
+        val toManual = WatchBackup.plan(file(level, WatchBackupOption("display_brightness_auto", bool = false)), now())
+        assertEquals(listOf("display_brightness_auto", "display_brightness"), toManual.changes.map { it.key })
+        assertTrue(toManual.left.isEmpty())
+        // Manual in both: only the level, which differs
+        assertEquals(listOf("display_brightness"), WatchBackup.plan(file(level, WatchBackupOption("display_brightness_auto", bool = false)), now(*manualNow)).changes.map { it.key })
+        // No mode in the backup: the level isn't restored
+        val alone = WatchBackup.plan(file(level), now(*manualNow))
         assertTrue(alone.changes.isEmpty())
         assertEquals(listOf("display_brightness"), alone.left)
         // A mode this watch doesn't take: the level isn't restored either
-        val noMode = WatchBackup.plan(file(WatchBackupOption("display_brightness_auto", bool = false), level), now().filter { it.key != "display_brightness_auto" })
+        val noMode = WatchBackup.plan(file(WatchBackupOption("display_brightness_auto", bool = false), level), now(*manualNow).filter { it.key != "display_brightness_auto" })
         assertTrue(noMode.changes.isEmpty())
         assertEquals(listOf("display_brightness_auto", "display_brightness"), noMode.left)
         // The mode alone

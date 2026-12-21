@@ -142,6 +142,10 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (
         }
         WatchPage.DISPLAY -> WatchOptionsPage(stringResource(R.string.label_watch_display), onBack) { options ->
             val automatic = options[OptionKeys.BRIGHTNESS_AUTO]?.boolValue == true
+            // First on the page, above the brightness, as on the watch (owner)
+            SettingsGroup {
+                switch(options, OptionKeys.ALWAYS_ON, R.drawable.ic_visibility, R.string.label_always_on)
+            }
             SettingsGroup(stringResource(R.string.watch_brightness)) {
                 switch(options, OptionKeys.BRIGHTNESS_AUTO, R.drawable.ic_brightness_auto, R.string.watch_brightness_auto)
                 // A slider needs steps between its ends; it moves over the watch's steps by their place, whatever their numbers
@@ -168,7 +172,6 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (
             SettingsGroup {
                 choice(options, OptionKeys.TIMEOUT, R.drawable.ic_timer, R.string.watch_timeout) { timeoutText(it) }
                 choice(options, OptionKeys.FONT_SIZE, R.drawable.ic_format_size, R.string.watch_font_size) { fontSizeText(it) }
-                switch(options, OptionKeys.ALWAYS_ON, R.drawable.ic_visibility, R.string.label_always_on)
             }
         }
         WatchPage.VIBRATION -> WatchOptionsPage(stringResource(R.string.watch_vibration), onBack) { options ->

@@ -307,7 +307,6 @@
     <string name="value_health_no_data">Nothing saved yet</string>
     <string name="value_hc_unavailable">Health Connect is unavailable</string>
     <string name="value_no_permissions">No permissions</string>
-    <!-- Not the owner's wording yet, to be reviewed (21 Dec 2026): this line, and the active calories named in desc_health_privacy_1 -->
     <string name="value_some_permissions">Some permissions missing</string>
     <string name="label_permissions">Permissions</string>
     <string name="label_hc_permissions">Health Connect permissions</string>

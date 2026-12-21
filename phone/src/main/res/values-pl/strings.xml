@@ -305,7 +305,6 @@
     <string name="value_health_no_data">Jeszcze nic nie zapisano</string>
     <string name="value_hc_unavailable">Health Connect jest niedostępny</string>
     <string name="value_no_permissions">Brak uprawnień</string>
-    <!-- Not the owner's wording yet, to be reviewed (21 Dec 2026): this line, and the active calories named in desc_health_privacy_1 -->
     <string name="value_some_permissions">Brak części uprawnień</string>
     <string name="label_permissions">Uprawnienia</string>
     <string name="label_hc_permissions">Uprawnienia Health Connect</string>

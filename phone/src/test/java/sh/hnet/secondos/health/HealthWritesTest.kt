@@ -20,6 +20,17 @@ class HealthWritesTest {
         assertEquals(15 * 60_000L, write.endMs - write.startMs)
         assertEquals("steps-$noon", write.stepsId)
         assertEquals("distance-$noon", write.distanceId)
+        assertEquals("energy-$noon", write.energyId)
+    }
+
+    @Test fun theEnergyOfAQuarterGoesWithIt() {
+        // Calories, as the watch sends them; none from a watch that doesn't count them
+        val plan = HealthWrites.plan(listOf(HealthSegment(noon, 120, 96_000, 3_408), HealthSegment(noon + 15, 300, 240_000)), now)
+        assertEquals(listOf(QuarterWrite(noon, 120, 96_000, 3_408), QuarterWrite(noon + 15, 300, 240_000, 0)), plan.writes)
+        // Less than none, or more than Health Connect takes in one record: not a quarter anyone walked
+        val unsound = HealthWrites.plan(listOf(HealthSegment(noon, 120, 96_000, -1), HealthSegment(noon + 15, 120, 96_000, 1_000_000_001), HealthSegment(noon + 30, 120, 96_000, 1_000_000_000)), now)
+        assertEquals(listOf(QuarterWrite(noon + 30, 120, 96_000, 1_000_000_000)), unsound.writes)
+        assertEquals(3, unsound.taken)
     }
 
     @Test fun aQuarterFromTheFutureWaitsWithWhatFollowsIt() {

@@ -21,6 +21,7 @@
          only, given on Health Connect's own screen. The app asks for none to read and reads nothing back. -->
     <uses-permission android:name="android.permission.health.WRITE_STEPS" />
     <uses-permission android:name="android.permission.health.WRITE_DISTANCE" />
+    <uses-permission android:name="android.permission.health.WRITE_ACTIVE_CALORIES_BURNED" />
 
     <uses-feature android:name="android.software.companion_device_setup" android:required="true" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />

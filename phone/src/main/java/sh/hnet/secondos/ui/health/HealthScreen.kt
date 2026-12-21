@@ -18,6 +18,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -30,6 +31,7 @@ import sh.hnet.secondos.R
 import sh.hnet.secondos.SecondOSApplication
 import sh.hnet.secondos.health.HealthConnect
 import sh.hnet.secondos.health.HealthForwarding
+import sh.hnet.secondos.protocol.wire.HealthKinds
 import sh.hnet.secondos.ui.components.SettingsGroup
 import sh.hnet.secondos.ui.components.SettingsLinkRow
 import sh.hnet.secondos.ui.components.SettingsNavigationRow
@@ -43,9 +45,13 @@ import java.util.Date
  * out – Health Connect itself, where the app's permissions are, and what the app does with health data. The app is only the
  * way there (owner, 20 Dec 2026): it shows nothing of the data themselves; that is the phone's health app's.
  *
- * Turning it on asks on Health Connect's own screen, for writing only. Everything given: on. Anything refused: it
- * stays off, with a snackbar. Permissions taken away later show as a problem – here and on the watch's page –, not
- * as "off".
+ * Turning it on asks on Health Connect's own screen, for writing only. Something given: on, for the kinds of data
+ * that were permitted. Everything refused: it stays off, with a snackbar. Permissions that are missing while it is on
+ * – taken away later, or never given – show as a problem, here and on the watch's page, not as "off".
+ *
+ * **The page asks by itself, once** (owner's D124), when it is opened while writing is on and a kind of data has
+ * permissions that were never asked for: a kind that came with an update of the app – the steps go on meanwhile –,
+ * or everything after a backup from another phone.
  */
 @Composable
 fun HealthScreen(onBack: () -> Unit, onOpenPrivacy: () -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
@@ -53,9 +59,17 @@ fun HealthScreen(onBack: () -> Unit, onOpenPrivacy: () -> Unit, snackbars: Snack
     val app = context.applicationContext as SecondOSApplication
     val forwarding by app.health.state.collectAsState()
     val refused = stringResource(R.string.msg_no_hc_permissions)
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         app.health.refresh()
-        if (HealthConnect.PERMISSIONS.all { result[it] == true }) app.health.setOn(true) else messageScope.launchSnackbar(snackbars, refused)
+        // What counts is what the app may write now, whichever of its permissions were asked for this time
+        if (app.health.permitted()) app.health.setOn(true) else messageScope.launchSnackbar(snackbars, refused)
+    }
+    val toAsk = forwarding?.toAsk ?: 0
+    LaunchedEffect(toAsk) {
+        if (toAsk != 0) {
+            app.health.setAsked(toAsk)
+            request.launch(HealthConnect.permissions(toAsk))
+        }
     }
     // Permissions are given and taken on Health Connect's own pages: looked at again whenever this one is back in front
     LifecycleResumeEffect(Unit) {
@@ -71,11 +85,18 @@ fun HealthScreen(onBack: () -> Unit, onOpenPrivacy: () -> Unit, snackbars: Snack
                     R.drawable.ic_monitor_heart,
                     stringResource(R.string.label_health_connect),
                     checked = state?.wanted == true,
-                    onCheckedChange = { on -> if (on) request.launch(HealthConnect.PERMISSIONS) else app.health.setOn(false) },
+                    onCheckedChange = { on ->
+                        if (on) {
+                            app.health.setAsked(HealthKinds.ALL)
+                            request.launch(HealthConnect.permissions())
+                        } else {
+                            app.health.setOn(false)
+                        }
+                    },
                     supporting = state?.let { writingLabel(context, it) },
                     // Without Health Connect there is nothing to turn on; turning off always works
                     enabled = state != null && (state.available || state.wanted),
-                    error = state != null && state.available && state.wanted && !state.granted,
+                    error = state != null && (state.nothingPermitted || state.partlyPermitted),
                 )
             }
         }
@@ -110,11 +131,12 @@ fun HealthPrivacyScreen(onBack: () -> Unit) {
     }
 }
 
-/** The switch's second line: unavailable, off, on without the permissions, on with nothing written yet, or when it last wrote. */
+/** The switch's second line: unavailable, off, on without the permissions or without some of them, on with nothing written yet, or when it last wrote. */
 private fun writingLabel(context: Context, state: HealthForwarding): String = when {
     !state.available -> context.getString(R.string.value_hc_unavailable)
     !state.wanted -> context.getString(R.string.value_not_writing)
-    !state.granted -> context.getString(R.string.value_no_permissions)
+    state.nothingPermitted -> context.getString(R.string.value_no_permissions)
+    state.partlyPermitted -> context.getString(R.string.value_some_permissions)
     state.lastWritten == 0L -> context.getString(R.string.value_writing_no_data)
     else -> context.getString(R.string.value_writing_last, written(context, state.lastWritten))
 }

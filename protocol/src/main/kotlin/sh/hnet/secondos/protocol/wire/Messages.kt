@@ -886,12 +886,36 @@ object FaceLimits {
 // ---- Health (service 9): what the watch measured, for the phone to hand on (health LOGIKA §29) ----
 
 /**
+ * The kinds of health data a phone writes down, as bits ([HealthWanted.kinds], [HealthTaken.kinds]): it may be
+ * allowed one and not another. A quarter of an hour travels whole whatever the phone takes of it.
+ */
+object HealthKinds {
+    /** Steps and the way they made. */
+    const val STEPS = 1
+
+    /** The energy spent on them: active energy, without what the body spends at rest. */
+    const val ENERGY = 2
+
+    const val ALL = STEPS or ENERGY
+
+    /**
+     * The kinds a message names, of those this build knows. A phone that names none is one from before there were
+     * kinds to name: it takes [STEPS], which was all there was.
+     */
+    fun of(named: Int): Int = if (named == 0) STEPS else named and ALL
+}
+
+/**
  * The phone can take the watch's health data now – it writes them to Health Connect –, or no longer: said at the
- * session's start and whenever it changes. The watch sends nothing before it has heard true, and it has a switch of
- * its own to agree with ([OptionKeys.FROM_PHONE_HEALTH]).
+ * session's start and whenever it changes, also when only [kinds] do. The watch sends nothing before it has heard
+ * true, and it has a switch of its own to agree with ([OptionKeys.FROM_PHONE_HEALTH]).
  */
 @Serializable
-data class HealthWanted(@ProtoNumber(1) val wanted: Boolean = false) : Message
+data class HealthWanted(
+    @ProtoNumber(1) val wanted: Boolean = false,
+    /** What the phone writes down of a quarter ([HealthKinds]). A phone that begins to take a kind gets every quarter the watch keeps once more: what it has of them lacks that kind. */
+    @ProtoNumber(2) val kinds: Int = 0,
+) : Message
 
 /**
  * Quarters of an hour of steps that are over, the oldest first: those the phone hasn't taken yet, and those it took
@@ -921,6 +945,8 @@ data class HealthSegment(
     @ProtoNumber(2) val steps: Int = 0,
     /** The way those steps made, in millimetres. */
     @ProtoNumber(3) val distance: Long = 0,
+    /** The active energy spent on them, in calories (a thousandth of a kilocalorie). */
+    @ProtoNumber(4) val energy: Long = 0,
 )
 
 /**
@@ -930,7 +956,12 @@ data class HealthSegment(
  * after the phone's own time: the watch's clock is ahead).
  */
 @Serializable
-data class HealthTaken(@ProtoNumber(1) val token: Int, @ProtoNumber(2) val taken: Int = 0) : Message
+data class HealthTaken(
+    @ProtoNumber(1) val token: Int,
+    @ProtoNumber(2) val taken: Int = 0,
+    /** What the phone wrote down of those it took ([HealthKinds]): what it was allowed when it wrote, which may be another thing than it last said in [HealthWanted]. */
+    @ProtoNumber(3) val kinds: Int = 0,
+) : Message
 
 /**
  * One protocol frame inside the encrypted channel: which service and message type, an id, the id it answers, and

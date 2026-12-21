@@ -305,11 +305,13 @@
     <string name="value_health_no_data">Jeszcze nic nie zapisano</string>
     <string name="value_hc_unavailable">Health Connect jest niedostępny</string>
     <string name="value_no_permissions">Brak uprawnień</string>
+    <!-- Not the owner's wording yet, to be reviewed (21 Dec 2026): this line, and the active calories named in desc_health_privacy_1 -->
+    <string name="value_some_permissions">Brak części uprawnień</string>
     <string name="label_permissions">Uprawnienia</string>
     <string name="label_hc_permissions">Uprawnienia Health Connect</string>
     <string name="label_health_privacy">Dane o zdrowiu w SecondOS</string>
     <string name="title_health_privacy">Dane o zdrowiu w SecondOS</string>
-    <string name="desc_health_privacy_1">SecondOS zapisuje w Health Connect kroki i dystans zmierzone przez zegarek.</string>
+    <string name="desc_health_privacy_1">SecondOS zapisuje w Health Connect kroki, dystans i aktywne kalorie zmierzone przez zegarek.</string>
     <string name="desc_health_privacy_2">Dane trafiają z zegarka do telefonu szyfrowanym połączeniem i są zapisywane tylko w Health Connect. Aplikacja nie odczytuje niczego z Health Connect i nie przesyła danych nigdzie dalej.</string>
     <string name="desc_health_privacy_3">Po wyłączeniu zapisywania nowe dane nie trafiają do Health Connect. Inne aplikacje mają dostęp do zapisanych danych tylko za zgodą przyznaną w Health Connect i tam też można je usunąć.</string>
     <string name="msg_no_hc_permissions">Bez uprawnień Health Connect dane nie będą zapisywane.</string>

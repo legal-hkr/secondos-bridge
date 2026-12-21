@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import sh.hnet.secondos.link.WatchRecord
 import sh.hnet.secondos.link.WatchStore
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
+import sh.hnet.secondos.protocol.wire.HealthKinds
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
 import sh.hnet.secondos.protocol.wire.HealthWanted
@@ -41,20 +43,33 @@ internal val Context.healthData: DataStore<Preferences> by preferencesDataStore(
 
 /**
  * Whether what the watch measured is written to Health Connect, as the pages show it (SPEC §4.15): [available] – the
- * phone has Health Connect; [wanted] – writing was turned on; [granted] – the permissions to write are there (they
- * can be taken away on Health Connect's own pages, which shows as a problem, not as "off"); [lastWritten] – when
- * something was last written (ms since the epoch), 0 for never.
+ * phone has Health Connect; [wanted] – writing was turned on; [kinds] – the kinds of data the app is permitted to
+ * write ([HealthKinds] as bits; the permissions can be taken away on Health Connect's own pages, which shows as a
+ * problem, not as "off"); [asked] – the kinds whose permissions the app has asked for; [lastWritten] – when something
+ * was last written (ms since the epoch), 0 for never.
  */
-data class HealthForwarding(val available: Boolean, val wanted: Boolean, val granted: Boolean, val lastWritten: Long) {
-    /** The phone takes the watch's data and writes them down. */
-    val on: Boolean get() = available && wanted && granted
+data class HealthForwarding(val available: Boolean, val wanted: Boolean, val kinds: Int, val asked: Int, val lastWritten: Long) {
+    /** The phone takes the watch's data and writes down what it may of them. */
+    val on: Boolean get() = available && wanted && kinds != 0
+
+    /** Writing is turned on and the app may write nothing, or not every kind of data. */
+    val nothingPermitted: Boolean get() = available && wanted && kinds == 0
+    val partlyPermitted: Boolean get() = on && kinds != HealthKinds.ALL
+
+    /**
+     * The kinds to ask for without being asked to: writing is on, and their permissions are missing and were never
+     * asked for – a kind that came with an update of the app, or everything after a backup from another phone. Once
+     * (owner's D124): what was refused stays refused until the switch or Health Connect's own pages are used.
+     */
+    val toAsk: Int get() = if (available && wanted) HealthKinds.ALL and kinds.inv() and asked.inv() else 0
 }
 
 /**
  * The watch's health data on their way to Health Connect (health LOGIKA §29): the phone tells the watch whether it
- * takes them ([HealthWanted]), writes down the quarters of an hour the watch then sends ([HealthSegments]) and says
- * how many of them it took ([HealthTaken]). It keeps nothing of them itself – only whether writing is on and when it
- * last wrote – and nothing of them reaches the log. Off until turned on (the page "Dane o zdrowiu").
+ * takes them and which kinds of them it may write ([HealthWanted]), writes down the quarters of an hour the watch
+ * then sends ([HealthSegments]) and says how many of them it took ([HealthTaken]). It keeps nothing of them itself –
+ * only whether writing is on, what it has asked for and when it last wrote – and nothing of them reaches the log.
+ * Off until turned on (the page "Dane o zdrowiu").
  */
 class HealthRelay(private val context: Context, private val store: WatchStore, private val scope: CoroutineScope) {
     private val connect = HealthConnect(context)
@@ -79,24 +94,35 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
 
     init {
         scope.launch { run() }
-        scope.launch { state.filterNotNull().map { it.on }.distinctUntilChanged().collect { events.send(Event.Changed) } }
+        scope.launch { state.filterNotNull().map { it.toWatch() }.distinctUntilChanged().collect { events.send(Event.Changed) } }
     }
 
     private fun forwarding(prefs: Preferences): HealthForwarding =
-        HealthForwarding(connect.available, wanted = prefs[ON] == true, granted = connect.granted(), lastWritten = prefs[LAST_WRITTEN] ?: 0)
+        HealthForwarding(connect.available, wanted = prefs[ON] == true, kinds = connect.kinds(), asked = prefs[ASKED] ?: 0, lastWritten = prefs[LAST_WRITTEN] ?: 0)
+
+    /** What the watch is told: whether its data are taken, and which kinds of them are written down. */
+    private fun HealthForwarding.toWatch(): HealthWanted = if (on) HealthWanted(true, kinds) else HealthWanted(false)
 
     /** As it is this moment, the permissions read anew. */
     private suspend fun now(): HealthForwarding = forwarding(saved.first())
 
     // ---- The page ----
 
-    /** Turned on – by the page, once the permissions are given – or off. What was written stays in Health Connect. */
+    /** Turned on – by the page, once a permission is given – or off. What was written stays in Health Connect. */
     fun setOn(on: Boolean) {
         scope.launch {
             edit { it[ON] = on }
             looked.update { it + 1 }
         }
     }
+
+    /** The page asks for the permissions of [kinds] now: remembered, so that it never asks for them again by itself. */
+    fun setAsked(kinds: Int) {
+        scope.launch { edit { it[ASKED] = (it[ASKED] ?: 0) or kinds } }
+    }
+
+    /** The app may write some kind of data this moment. */
+    fun permitted(): Boolean = connect.kinds() != 0
 
     /** The permissions may have changed: a page is back in front, Health Connect refused a write. */
     fun refresh() {
@@ -105,10 +131,14 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
 
     /**
      * A backup restored, or the defaults (off). On without the permissions – a backup from another phone – shows as
-     * the problem it is, on the watch's page too. False when it couldn't be written.
+     * the problem it is, on the watch's page too, and the page "Dane o zdrowiu" asks for them when it is next opened.
+     * False when it couldn't be written.
      */
     suspend fun restore(on: Boolean): Boolean = withContext(NonCancellable) {
-        val written = edit { it[ON] = on }
+        val written = edit {
+            it[ON] = on
+            it.remove(ASKED)
+        }
         looked.update { it + 1 }
         written
     }
@@ -138,7 +168,7 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
     private suspend fun run() {
         var session: (suspend (Message) -> Unit)? = null
         // What this session's watch was last told
-        var told: Boolean? = null
+        var told: HealthWanted? = null
         for (event in events) {
             when (event) {
                 is Event.Up -> {
@@ -152,23 +182,25 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
                 is Event.Segments -> if (session === event.send) take(event.message, event.send)
                 Event.Changed -> Unit
             }
-            // The watch hears whether the phone takes its data: at the session's start and whenever that changes
+            // The watch hears whether the phone takes its data, and which kinds: at the session's start and whenever
+            // that changes
             val send = session ?: continue
-            val on = now().on
-            if (told != on && say(send, HealthWanted(on))) told = on
+            val wanted = now().toWatch()
+            if (told != wanted && say(send, wanted)) told = wanted
         }
     }
 
     /** Writes down what can be written of [message] and tells the watch how many of its quarters are taken. */
     private suspend fun take(message: HealthSegments, send: suspend (Message) -> Unit) {
         var taken = 0
-        if (now().on) {
+        val state = now()
+        if (state.on) {
             val plan = HealthWrites.plan(message.segments, System.currentTimeMillis())
             // Health Connect answers within a moment, or the quarters wait on the watch: a write that never came back
             // would hold up everything after it. One that arrives after all is the same records again, by their names
             val outcome = if (plan.writes.isEmpty()) HealthConnect.Outcome.WRITTEN else {
                 val watch = watch()
-                withTimeoutOrNull(WRITE_TIMEOUT_MS) { connect.write(plan.writes, watch?.manufacturer, watch?.model) } ?: HealthConnect.Outcome.FAILED
+                withTimeoutOrNull(WRITE_TIMEOUT_MS) { connect.write(plan.writes, state.kinds, watch?.manufacturer, watch?.model) } ?: HealthConnect.Outcome.FAILED
             }
             // Only what went wrong is logged: a line for every message would tell when there were steps
             when (outcome) {
@@ -183,7 +215,8 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
                 HealthConnect.Outcome.FAILED -> Log.i(TAG, "Health: not written")
             }
         }
-        say(send, HealthTaken(message.token, taken))
+        // With the kinds they were written with: the watch keeps what this phone has of each quarter
+        say(send, HealthTaken(message.token, taken, state.kinds))
     }
 
     /** The watch as it names itself, for the records; null when its record can't be read. */
@@ -207,6 +240,7 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
         const val TAG = "HealthRelay"
         const val WRITE_TIMEOUT_MS = 30_000L
         val ON = booleanPreferencesKey("on")
+        val ASKED = intPreferencesKey("asked")
         val LAST_WRITTEN = longPreferencesKey("last_written")
     }
 }

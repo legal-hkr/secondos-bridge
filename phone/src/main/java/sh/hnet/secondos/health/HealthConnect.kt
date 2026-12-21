@@ -6,17 +6,20 @@ import android.content.pm.PackageManager
 import android.health.connect.HealthConnectException
 import android.health.connect.HealthConnectManager
 import android.health.connect.HealthPermissions
+import android.health.connect.datatypes.ActiveCaloriesBurnedRecord
 import android.health.connect.datatypes.Device
 import android.health.connect.datatypes.DistanceRecord
 import android.health.connect.datatypes.Metadata
 import android.health.connect.datatypes.Record
 import android.health.connect.datatypes.StepsRecord
+import android.health.connect.datatypes.units.Energy
 import android.health.connect.datatypes.units.Length
 import android.os.UserManager
 import android.util.Log
 import androidx.core.os.asOutcomeReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import sh.hnet.secondos.protocol.wire.HealthKinds
 import java.time.Instant
 import java.time.ZoneId
 
@@ -33,31 +36,41 @@ class HealthConnect(private val context: Context) {
     val available: Boolean
         get() = manager != null && context.getSystemService(UserManager::class.java)?.isProfile != true
 
-    /** Every permission the app writes with is granted: they are ordinary runtime permissions, given on Health Connect's own screen. */
-    fun granted(): Boolean = PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    /**
+     * The kinds of data the app may write now ([HealthKinds] as bits): those with every permission they need. They
+     * are ordinary runtime permissions, given and taken on Health Connect's own screens.
+     */
+    fun kinds(): Int = kinds { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     enum class Outcome { WRITTEN, NOT_PERMITTED, FAILED }
 
     /**
-     * [writes] into Health Connect as recorded by the watch ([manufacturer], [model]: as the watch names itself). A
-     * quarter written before is replaced when it comes with a higher sum. Nothing of them is logged.
+     * [kinds] of [writes] into Health Connect as recorded by the watch ([manufacturer], [model]: as the watch names
+     * itself). A quarter written before is replaced when it comes with a higher sum. Nothing of them is logged.
      */
-    suspend fun write(writes: List<QuarterWrite>, manufacturer: String?, model: String?): Outcome {
+    suspend fun write(writes: List<QuarterWrite>, kinds: Int, manufacturer: String?, model: String?): Outcome {
         val manager = manager ?: return Outcome.FAILED
         val device = Device.Builder().setType(Device.DEVICE_TYPE_WATCH).apply {
             manufacturer?.let(::setManufacturer)
             model?.let(::setModel)
         }.build()
         val zone = ZoneId.systemDefault().rules
-        val records = ArrayList<Record>(writes.size * 2)
+        val records = ArrayList<Record>(writes.size * 3)
         try {
             for (write in writes) {
                 val start = Instant.ofEpochMilli(write.startMs)
                 val end = Instant.ofEpochMilli(write.endMs)
-                records += StepsRecord.Builder(metadata(device, write.stepsId, write.steps), start, end, write.steps)
-                    .setStartZoneOffset(zone.getOffset(start)).setEndZoneOffset(zone.getOffset(end)).build()
-                if (write.distance > 0) {
-                    records += DistanceRecord.Builder(metadata(device, write.distanceId, write.distance), start, end, Length.fromMeters(write.distance / 1000.0))
+                if (kinds and HealthKinds.STEPS != 0) {
+                    records += StepsRecord.Builder(metadata(device, write.stepsId, write.steps), start, end, write.steps)
+                        .setStartZoneOffset(zone.getOffset(start)).setEndZoneOffset(zone.getOffset(end)).build()
+                    if (write.distance > 0) {
+                        records += DistanceRecord.Builder(metadata(device, write.distanceId, write.distance), start, end, Length.fromMeters(write.distance / 1000.0))
+                            .setStartZoneOffset(zone.getOffset(start)).setEndZoneOffset(zone.getOffset(end)).build()
+                    }
+                }
+                // The platform's calories are the small ones, a thousandth of a kilocalorie: the unit the watch sends
+                if (kinds and HealthKinds.ENERGY != 0 && write.energy > 0) {
+                    records += ActiveCaloriesBurnedRecord.Builder(metadata(device, write.energyId, write.energy), start, end, Energy.fromCalories(write.energy.toDouble()))
                         .setStartZoneOffset(zone.getOffset(start)).setEndZoneOffset(zone.getOffset(end)).build()
                 }
             }
@@ -65,6 +78,8 @@ class HealthConnect(private val context: Context) {
             // The platform's own checks on a record, beyond the plan's: nothing is written, the quarters wait
             return Outcome.FAILED
         }
+        // Nothing of these quarters is of a kind the app may write: they count as written, as far as it can
+        if (records.isEmpty()) return Outcome.WRITTEN
         return try {
             suspendCancellableCoroutine { continuation -> manager.insertRecords(records, Runnable::run, continuation.asOutcomeReceiver()) }
             Outcome.WRITTEN
@@ -91,8 +106,17 @@ class HealthConnect(private val context: Context) {
     companion object {
         private const val TAG = "HealthConnect"
 
-        /** What the app asks Health Connect for: to write the two kinds of record a quarter of steps becomes. */
-        val PERMISSIONS: Array<String> = arrayOf(HealthPermissions.WRITE_STEPS, HealthPermissions.WRITE_DISTANCE)
+        /** What each kind of data needs to be written: the permissions for the records a quarter of an hour becomes. */
+        private val NEEDS: Map<Int, List<String>> = mapOf(
+            HealthKinds.STEPS to listOf(HealthPermissions.WRITE_STEPS, HealthPermissions.WRITE_DISTANCE),
+            HealthKinds.ENERGY to listOf(HealthPermissions.WRITE_ACTIVE_CALORIES_BURNED),
+        )
+
+        /** What the app asks Health Connect for, for [kinds] of data: to write, never to read. */
+        fun permissions(kinds: Int = HealthKinds.ALL): Array<String> = NEEDS.filterKeys { kinds and it != 0 }.values.flatten().toTypedArray()
+
+        /** The kinds of data that have every permission they need, by [granted]. */
+        fun kinds(granted: (String) -> Boolean): Int = NEEDS.entries.fold(0) { kinds, (kind, needs) -> if (needs.all(granted)) kinds or kind else kinds }
 
         /**
          * Health Connect's own first page, which lists the apps that use it – this one among them, with its

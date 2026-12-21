@@ -50,6 +50,7 @@ import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
+import sh.hnet.secondos.protocol.wire.HealthKinds
 import sh.hnet.secondos.protocol.wire.HealthSegment
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
@@ -212,6 +213,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     // The options thread only:
     /** The phone said it takes health data now ([HealthWanted]); nothing is sent before. */
     private var healthWanted = false
+
+    /** The kinds of them it writes down ([HealthKinds]). */
+    private var healthKinds = 0
 
     /** The quarters sent and not answered yet, their token and when they left (elapsed real time): one message at a time. */
     private var healthSent: List<HealthSegment>? = null
@@ -498,7 +502,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is MediaState -> bridge.media.onState(message)
             // The phone takes health data, or no longer; and its word on what it was sent (health LOGIKA §29)
             is HealthWanted -> if (health) onOptions {
-                healthWanted = message.wanted
+                healthKinds = HealthKinds.of(message.kinds)
+                healthWanted = message.wanted && healthKinds != 0
                 sendHealth()
             }
             is HealthTaken -> if (health) onOptions {
@@ -510,7 +515,10 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     // that lasts – review): the rest waits for the next quarter, or for the phone to want it again
                     val taken = message.taken.coerceIn(0, sent.size)
                     val phone = phoneStatic
-                    val recorded = taken > 0 && phone != null && bridge.health.taken(sent.take(taken), phone)
+                    // The kinds it wrote are its latest word on what it takes: it may have been allowed another kind,
+                    // or lost one, since it last said so, and says that next
+                    healthKinds = HealthKinds.of(message.kinds)
+                    val recorded = taken > 0 && phone != null && bridge.health.taken(sent.take(taken), phone, healthKinds)
                     if (recorded && taken == sent.size) sendHealth()
                 }
             }
@@ -674,7 +682,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         if (!healthWanted || !bridge.store.healthToPhone) return
         // An answer that never came (a message lost with a link on its way down) doesn't hold the rest back for good
         if (healthSent != null && SystemClock.elapsedRealtime() - healthSentAt < HEALTH_ANSWER_MS) return
-        val pending = phoneStatic?.let { bridge.health.pending(it) } ?: return
+        val pending = phoneStatic?.let { bridge.health.pending(it, healthKinds) } ?: return
         if (pending.segments.isEmpty()) {
             healthSent = null
             return

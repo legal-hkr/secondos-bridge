@@ -36,6 +36,7 @@ import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.KeptStyle
 import sh.hnet.secondos.protocol.wire.KeptStyleSet
+import sh.hnet.secondos.protocol.wire.HealthKinds
 import sh.hnet.secondos.protocol.wire.HealthSegment
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
@@ -290,18 +291,29 @@ class FormatTest {
         assertEquals("0801", hex(HealthWanted(true)))
         // Not wanted is nothing at all: what isn't said isn't so
         assertEquals("", hex(HealthWanted(false)))
+        // The kinds of data the phone writes down, as bits; a phone that names none takes steps, as before kinds were named
+        assertEquals("0801" + "1003", hex(HealthWanted(true, kinds = HealthKinds.STEPS or HealthKinds.ENERGY)))
+        assertEquals(HealthKinds.STEPS, HealthKinds.of(HealthWanted(true).kinds))
+        assertEquals(HealthKinds.ENERGY, HealthKinds.of(HealthKinds.ENERGY or 64))
+        assertEquals(0, HealthKinds.of(64))
         // A token, then each quarter – its first minute, its steps, their millimetres –, then "more follow"
         val segments = HealthSegments(token = 3, segments = listOf(HealthSegment(start = 900, steps = 120, distance = 96_000)), more = true)
         assertEquals("0803" + "1209" + "088407" + "1078" + "1880ee05" + "1801", hex(segments))
         assertEquals(segments, Codec.decode(Codec.frame(segments)))
+        // … and the calories spent on them, after the millimetres
+        val spent = HealthSegments(token = 3, segments = listOf(HealthSegment(start = 900, steps = 120, distance = 96_000, energy = 3_408)))
+        assertEquals("0803" + "120c" + "088407" + "1078" + "1880ee05" + "20d01a", hex(spent))
+        assertEquals(spent, Codec.decode(Codec.frame(spent)))
         assertEquals("0807" + "10c801", hex(HealthTaken(token = 7, taken = 200)))
+        // What was written of them, when the phone says so
+        assertEquals("0807" + "10c801" + "1803", hex(HealthTaken(token = 7, taken = 200, kinds = 3)))
         // None taken: only the token is said
         assertEquals("0807", hex(HealthTaken(token = 7)))
         assertEquals(HealthTaken(7), Codec.decode(Codec.frame(HealthTaken(7))))
         assertEquals(Service.HEALTH.id, Codec.frame(segments).service)
         assertEquals(listOf(1, 2, 3), listOf(HealthWanted(true), segments, HealthTaken(7)).map { Codec.frame(it).type })
         // A whole message of the longest quarters stays far inside a frame
-        val full = HealthSegments(Int.MAX_VALUE, List(HealthSegments.MAX) { HealthSegment(Long.MAX_VALUE / 2 + it, Int.MAX_VALUE, Long.MAX_VALUE) }, more = true)
+        val full = HealthSegments(Int.MAX_VALUE, List(HealthSegments.MAX) { HealthSegment(Long.MAX_VALUE / 2 + it, Int.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE) }, more = true)
         assertTrue(Codec.frame(full).body.size < 8 * 1024)
     }
 

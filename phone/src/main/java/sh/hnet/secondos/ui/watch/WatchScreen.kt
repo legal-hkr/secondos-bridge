@@ -180,14 +180,15 @@ fun WatchScreen(
                 }
                 // What the watch measured, on its way to Health Connect (SPEC §4.7.3, §4.15): "Dane o zdrowiu"
                 row { shapes ->
-                    val missing = health?.let { it.available && it.wanted && !it.granted } == true
+                    val missing = health?.let { it.nothingPermitted || it.partlyPermitted } == true
                     SettingsNavigationRow(
                         shapes,
                         R.drawable.ic_monitor_heart,
                         stringResource(R.string.label_health),
                         supporting = health?.let {
                             when {
-                                missing -> stringResource(R.string.value_no_permissions)
+                                it.nothingPermitted -> stringResource(R.string.value_no_permissions)
+                                it.partlyPermitted -> stringResource(R.string.value_some_permissions)
                                 !it.on -> stringResource(R.string.value_health_off)
                                 it.lastWritten == 0L -> stringResource(R.string.value_health_no_data)
                                 else -> stringResource(R.string.value_health_last, written(context, it.lastWritten))

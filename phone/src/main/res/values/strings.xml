@@ -312,7 +312,7 @@
     <string name="label_hc_permissions">Health Connect permissions</string>
     <string name="label_health_privacy">Health data in SecondOS</string>
     <string name="title_health_privacy">Health data in SecondOS</string>
-    <string name="desc_health_privacy_1">SecondOS saves the steps, distance, and active calories measured by your watch to Health Connect.</string>
+    <string name="desc_health_privacy_1">SecondOS saves the steps, distance, active calories, and heart rate measured by your watch to Health Connect.</string>
     <string name="desc_health_privacy_2">The data travels from the watch to the phone over an encrypted connection and is saved only to Health Connect. The app doesn’t read anything from Health Connect and doesn’t send the data anywhere else.</string>
     <string name="desc_health_privacy_3">When saving is off, new data doesn’t go to Health Connect. Other apps can read the saved data only with permission granted in Health Connect, where you can also delete it.</string>
     <string name="msg_no_hc_permissions">Without Health Connect permissions, data won’t be saved.</string>

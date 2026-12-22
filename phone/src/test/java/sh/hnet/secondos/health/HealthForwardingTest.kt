@@ -11,14 +11,19 @@ class HealthForwardingTest {
     private val steps = "android.permission.health.WRITE_STEPS"
     private val distance = "android.permission.health.WRITE_DISTANCE"
     private val energy = "android.permission.health.WRITE_ACTIVE_CALORIES_BURNED"
+    private val heart = "android.permission.health.WRITE_HEART_RATE"
+    private val resting = "android.permission.health.WRITE_RESTING_HEART_RATE"
 
     @Test fun aKindOfDataNeedsAllItsPermissions() {
         assertEquals(HealthKinds.ALL, HealthConnect.kinds { true })
         assertEquals(0, HealthConnect.kinds { false })
         // Steps travel with their distance: one of the two permissions isn't enough
-        assertEquals(HealthKinds.ENERGY, HealthConnect.kinds { it != distance })
-        assertEquals(HealthKinds.STEPS, HealthConnect.kinds { it != energy })
-        assertArrayEquals(arrayOf(steps, distance, energy), HealthConnect.permissions())
+        assertEquals(HealthKinds.ENERGY or HealthKinds.HEART, HealthConnect.kinds { it != distance })
+        assertEquals(HealthKinds.STEPS or HealthKinds.HEART, HealthConnect.kinds { it != energy })
+        // … and the heart rate with the resting one
+        assertEquals(HealthKinds.STEPS or HealthKinds.ENERGY, HealthConnect.kinds { it != resting })
+        assertArrayEquals(arrayOf(steps, distance, energy, heart, resting), HealthConnect.permissions())
+        assertArrayEquals(arrayOf(heart, resting), HealthConnect.permissions(HealthKinds.HEART))
         assertArrayEquals(arrayOf(energy), HealthConnect.permissions(HealthKinds.ENERGY))
         // Only to write: nothing the app could ask for reads
         assertTrue(HealthConnect.permissions().none { ".READ_" in it })
@@ -39,9 +44,11 @@ class HealthForwardingTest {
     }
 
     @Test fun thePageAsksOnceForWhatWasNeverAskedFor() {
-        // An update brought the energy: writing is on, its permission was never asked for
+        // An update brought the energy and the heart rate: writing is on, their permissions were never asked for
         val updated = HealthForwarding(available = true, wanted = true, kinds = HealthKinds.STEPS, asked = HealthKinds.STEPS, lastWritten = 0)
-        assertEquals(HealthKinds.ENERGY, updated.toAsk)
+        assertEquals(HealthKinds.ENERGY or HealthKinds.HEART, updated.toAsk)
+        // … or the heart rate alone
+        assertEquals(HealthKinds.HEART, updated.copy(kinds = HealthKinds.STEPS or HealthKinds.ENERGY, asked = HealthKinds.STEPS or HealthKinds.ENERGY).toAsk)
         // Asked and refused: not again by itself
         assertEquals(0, updated.copy(asked = HealthKinds.ALL).toAsk)
         // A backup from another phone: on, nothing permitted, nothing asked for here

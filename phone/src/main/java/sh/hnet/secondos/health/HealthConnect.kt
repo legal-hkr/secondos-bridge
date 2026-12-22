@@ -9,8 +9,10 @@ import android.health.connect.HealthPermissions
 import android.health.connect.datatypes.ActiveCaloriesBurnedRecord
 import android.health.connect.datatypes.Device
 import android.health.connect.datatypes.DistanceRecord
+import android.health.connect.datatypes.HeartRateRecord
 import android.health.connect.datatypes.Metadata
 import android.health.connect.datatypes.Record
+import android.health.connect.datatypes.RestingHeartRateRecord
 import android.health.connect.datatypes.StepsRecord
 import android.health.connect.datatypes.units.Energy
 import android.health.connect.datatypes.units.Length
@@ -45,19 +47,20 @@ class HealthConnect(private val context: Context) {
     enum class Outcome { WRITTEN, NOT_PERMITTED, FAILED }
 
     /**
-     * [kinds] of [writes] into Health Connect as recorded by the watch ([manufacturer], [model]: as the watch names
-     * itself). A quarter written before is replaced when it comes with a higher sum. Nothing of them is logged.
+     * [kinds] of [batch] into Health Connect as recorded by the watch ([manufacturer], [model]: as the watch names
+     * itself), all of it or nothing. A quarter written before is replaced when it comes with a higher sum, a day's
+     * resting heart rate whenever it comes again. Nothing of them is logged.
      */
-    suspend fun write(writes: List<QuarterWrite>, kinds: Int, manufacturer: String?, model: String?): Outcome {
+    suspend fun write(batch: HealthBatch, kinds: Int, manufacturer: String?, model: String?): Outcome {
         val manager = manager ?: return Outcome.FAILED
         val device = Device.Builder().setType(Device.DEVICE_TYPE_WATCH).apply {
             manufacturer?.let(::setManufacturer)
             model?.let(::setModel)
         }.build()
         val zone = ZoneId.systemDefault().rules
-        val records = ArrayList<Record>(writes.size * 3)
+        val records = ArrayList<Record>(batch.quarters.size * 3 + batch.heart.size + batch.resting.size)
         try {
-            for (write in writes) {
+            for (write in batch.quarters) {
                 val start = Instant.ofEpochMilli(write.startMs)
                 val end = Instant.ofEpochMilli(write.endMs)
                 if (kinds and HealthKinds.STEPS != 0) {
@@ -74,11 +77,25 @@ class HealthConnect(private val context: Context) {
                         .setStartZoneOffset(zone.getOffset(start)).setEndZoneOffset(zone.getOffset(end)).build()
                 }
             }
+            if (kinds and HealthKinds.HEART != 0) {
+                for (write in batch.heart) {
+                    val start = Instant.ofEpochMilli(write.startMs)
+                    val end = Instant.ofEpochMilli(write.endMs)
+                    records += HeartRateRecord.Builder(metadata(device, write.id, 0), start, end, listOf(HeartRateRecord.HeartRateSample(write.bpm, start)))
+                        .setStartZoneOffset(zone.getOffset(start)).setEndZoneOffset(zone.getOffset(end)).build()
+                }
+                // The latest word on a day is the one that counts: it can be lower than the one before – that is how
+                // a resting rate goes over the day – or higher, after everything was deleted on the watch
+                for (write in batch.resting) {
+                    val at = Instant.ofEpochMilli(write.atMs)
+                    records += RestingHeartRateRecord.Builder(metadata(device, write.id, batch.version), at, write.bpm).setZoneOffset(zone.getOffset(at)).build()
+                }
+            }
         } catch (e: IllegalArgumentException) {
-            // The platform's own checks on a record, beyond the plan's: nothing is written, the quarters wait
+            // The platform's own checks on a record, beyond the plan's: nothing is written, all of it waits
             return Outcome.FAILED
         }
-        // Nothing of these quarters is of a kind the app may write: they count as written, as far as it can
+        // Nothing of these is of a kind the app may write: they count as written, as far as it can
         if (records.isEmpty()) return Outcome.WRITTEN
         return try {
             suspendCancellableCoroutine { continuation -> manager.insertRecords(records, Runnable::run, continuation.asOutcomeReceiver()) }
@@ -106,10 +123,11 @@ class HealthConnect(private val context: Context) {
     companion object {
         private const val TAG = "HealthConnect"
 
-        /** What each kind of data needs to be written: the permissions for the records a quarter of an hour becomes. */
+        /** What each kind of data needs to be written: the permissions for the records it becomes. */
         private val NEEDS: Map<Int, List<String>> = mapOf(
             HealthKinds.STEPS to listOf(HealthPermissions.WRITE_STEPS, HealthPermissions.WRITE_DISTANCE),
             HealthKinds.ENERGY to listOf(HealthPermissions.WRITE_ACTIVE_CALORIES_BURNED),
+            HealthKinds.HEART to listOf(HealthPermissions.WRITE_HEART_RATE, HealthPermissions.WRITE_RESTING_HEART_RATE),
         )
 
         /** What the app asks Health Connect for, for [kinds] of data: to write, never to read. */

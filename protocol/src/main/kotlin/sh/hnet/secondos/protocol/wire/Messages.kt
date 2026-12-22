@@ -896,7 +896,10 @@ object HealthKinds {
     /** The energy spent on them: active energy, without what the body spends at rest. */
     const val ENERGY = 2
 
-    const val ALL = STEPS or ENERGY
+    /** The heart rate: its measurements ([HealthHeart]) and the days' resting one ([HealthResting]). */
+    const val HEART = 4
+
+    const val ALL = STEPS or ENERGY or HEART
 
     /**
      * The kinds a message names, of those this build knows. A phone that names none is one from before there were
@@ -913,14 +916,15 @@ object HealthKinds {
 @Serializable
 data class HealthWanted(
     @ProtoNumber(1) val wanted: Boolean = false,
-    /** What the phone writes down of a quarter ([HealthKinds]). A phone that begins to take a kind gets every quarter the watch keeps once more: what it has of them lacks that kind. */
+    /** What the phone writes down of a quarter ([HealthKinds]). A phone that begins to take a kind gets what the watch keeps of it: every quarter once more for a kind of theirs, which what it has of them lacks. */
     @ProtoNumber(2) val kinds: Int = 0,
 ) : Message
 
 /**
  * Quarters of an hour of steps that are over, the oldest first: those the phone hasn't taken yet, and those it took
- * with other sums – a quarter is sent again when steps were added to it late. One such message waits for its
- * [HealthTaken] before the next is sent; [more] says that others follow it.
+ * with other sums – a quarter is sent again when steps were added to it late. The heart rate goes in the same
+ * message, to a phone that takes it ([HealthKinds.HEART]): one message for a quarter of an hour, whatever there is to
+ * tell of it. One such message waits for its [HealthTaken] before the next is sent; [more] says that others follow it.
  */
 @Serializable
 data class HealthSegments(
@@ -928,12 +932,16 @@ data class HealthSegments(
     @ProtoNumber(1) val token: Int,
     @ProtoNumber(2) val segments: List<HealthSegment> = emptyList(),
     @ProtoNumber(3) val more: Boolean = false,
+    /** Measurements of the heart rate the phone hasn't got, the oldest first. */
+    @ProtoNumber(4) val heart: List<HealthHeart> = emptyList(),
+    /** Days whose resting heart rate the phone hasn't got as it is now, the oldest first. */
+    @ProtoNumber(5) val resting: List<HealthResting> = emptyList(),
 ) : Message {
     companion object {
         /** A segment's length. */
         const val MINUTES = 15L
 
-        /** The most segments in one message: about two days of them, far inside a frame. */
+        /** The most segments in one message, about two days of them, and the most of [heart] and of [resting]: far inside a frame. */
         const val MAX = 200
     }
 }
@@ -949,11 +957,29 @@ data class HealthSegment(
     @ProtoNumber(4) val energy: Long = 0,
 )
 
+/** One measurement of the heart rate: when, in seconds since 1970 (UTC), and the beats a minute. */
+@Serializable
+data class HealthHeart(
+    @ProtoNumber(1) val at: Long,
+    @ProtoNumber(2) val bpm: Int = 0,
+)
+
+/**
+ * A day's resting heart rate as the watch has it now, in beats a minute: the day under way has one too, and it is
+ * sent again when it changes. The day as a date – days since 1970 – by the watch's own time zone.
+ */
+@Serializable
+data class HealthResting(
+    @ProtoNumber(1) val day: Long,
+    @ProtoNumber(2) val bpm: Int = 0,
+)
+
 /**
  * The phone's answer to [HealthSegments]: how many of its segments, counted from the first, the watch is to count as
  * taken – written down, or of no use to anyone (a quarter that can't be one). The rest wait on the watch: none taken
  * when the phone couldn't write at all, fewer than sent when one of them can't be written yet (a quarter that begins
- * after the phone's own time: the watch's clock is ahead).
+ * after the phone's own time: the watch's clock is ahead). The same of its measurements of the heart rate and of its
+ * days' resting ones.
  */
 @Serializable
 data class HealthTaken(
@@ -961,6 +987,8 @@ data class HealthTaken(
     @ProtoNumber(2) val taken: Int = 0,
     /** What the phone wrote down of those it took ([HealthKinds]): what it was allowed when it wrote, which may be another thing than it last said in [HealthWanted]. */
     @ProtoNumber(3) val kinds: Int = 0,
+    @ProtoNumber(4) val heart: Int = 0,
+    @ProtoNumber(5) val resting: Int = 0,
 ) : Message
 
 /**

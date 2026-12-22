@@ -1,7 +1,11 @@
 package sh.hnet.secondos.health
 
+import sh.hnet.secondos.protocol.wire.HealthHeart
+import sh.hnet.secondos.protocol.wire.HealthResting
 import sh.hnet.secondos.protocol.wire.HealthSegment
 import sh.hnet.secondos.protocol.wire.HealthSegments
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * A quarter of an hour of steps as it goes to Health Connect: its first minute (minutes since 1970, UTC), the steps,
@@ -24,12 +28,41 @@ data class QuarterWrite(val start: Long, val steps: Long, val distance: Long, va
     }
 }
 
+/** A measurement of the heart rate as it goes to Health Connect: when (seconds since 1970, UTC) and the beats a minute. */
+data class HeartWrite(val at: Long, val bpm: Long) {
+    val startMs: Long get() = at * SECOND_MS
+
+    /** Health Connect keeps the heart rate as stretches of time with values in them: a measurement is a second of one. */
+    val endMs: Long get() = startMs + SECOND_MS
+
+    /** The same name each time it comes: a measurement is written once, whatever else is sent again. */
+    val id: String get() = "heart-$at"
+
+    private companion object {
+        const val SECOND_MS = 1000L
+    }
+}
+
 /**
- * What the phone does with the quarters the watch sent (health LOGIKA §29). Pure Kotlin, so it is unit-tested.
+ * A day's resting heart rate as it goes to Health Connect: the day (days since 1970), the beats a minute, and the
+ * moment it is written at – the day's first, by the phone's time zone: the value is of the whole day.
+ */
+data class RestingWrite(val day: Long, val bpm: Long, val atMs: Long) {
+    /** One record a day: the day's value, sent again when it changed, replaces the one before. */
+    val id: String get() = "resting-$day"
+}
+
+/** What of one message goes to Health Connect; [version]: of the days' resting heart rates, higher with every message. */
+class HealthBatch(val quarters: List<QuarterWrite>, val heart: List<HeartWrite>, val resting: List<RestingWrite>, val version: Long) {
+    val empty: Boolean get() = quarters.isEmpty() && heart.isEmpty() && resting.isEmpty()
+}
+
+/**
+ * What the phone does with what the watch sent (health LOGIKA §29, §51). Pure Kotlin, so it is unit-tested.
  */
 object HealthWrites {
-    /** [writes] go to Health Connect; once they are there, the watch is told that the first [taken] segments are taken. */
-    data class Plan(val writes: List<QuarterWrite>, val taken: Int)
+    /** [writes] go to Health Connect; once they are there, the watch is told that the first [taken] of what it sent are taken. */
+    data class Plan<T>(val writes: List<T>, val taken: Int)
 
     /**
      * The segments in their order, until one that can't be written yet: a quarter that isn't over by the phone's own
@@ -39,7 +72,7 @@ object HealthWrites {
      * clock that was wrong, and Health Connect would keep it for good) – is passed over and counted as taken: it would
      * otherwise come again for ever. No more than [HealthSegments.MAX] are looked at.
      */
-    fun plan(segments: List<HealthSegment>, nowMs: Long): Plan {
+    fun quarters(segments: List<HealthSegment>, nowMs: Long): Plan<QuarterWrite> {
         val writes = ArrayList<QuarterWrite>()
         val seen = HashSet<Long>()
         var taken = 0
@@ -56,10 +89,48 @@ object HealthWrites {
         return Plan(writes, taken)
     }
 
+    /** The measurements of the heart rate by the same rules: one from the future waits, what can't be one is passed over. */
+    fun heart(measurements: List<HealthHeart>, nowMs: Long): Plan<HeartWrite> {
+        val writes = ArrayList<HeartWrite>()
+        val seen = HashSet<Long>()
+        var taken = 0
+        for (measurement in measurements.take(HealthSegments.MAX)) {
+            if (measurement.at in 0..MAX_START * 60 && measurement.bpm in 1..MAX_BPM) {
+                val write = HeartWrite(measurement.at, measurement.bpm.toLong())
+                if (write.endMs > nowMs) break
+                if (write.startMs >= nowMs - KEPT_MS && seen.add(measurement.at)) writes += write
+            }
+            taken++
+        }
+        return Plan(writes, taken)
+    }
+
+    /**
+     * The days' resting heart rates, by the same rules again. A day begins with the phone's own time zone, [zone]:
+     * where it hasn't begun yet, the watch is further east than the phone, and the day waits.
+     */
+    fun resting(days: List<HealthResting>, nowMs: Long, zone: ZoneId): Plan<RestingWrite> {
+        val writes = ArrayList<RestingWrite>()
+        val seen = HashSet<Long>()
+        var taken = 0
+        for (day in days.take(HealthSegments.MAX)) {
+            if (day.day in 0..MAX_START / (24 * 60) && day.bpm in 1..MAX_BPM) {
+                val begins = LocalDate.ofEpochDay(day.day).atStartOfDay(zone).toInstant().toEpochMilli()
+                if (begins > nowMs) break
+                if (begins >= nowMs - KEPT_MS && seen.add(day.day)) writes += RestingWrite(day.day, day.bpm.toLong(), begins)
+            }
+            taken++
+        }
+        return Plan(writes, taken)
+    }
+
     /** Health Connect's own bounds for one record of steps, of distance and of active energy (a million steps, a million metres, a million kilocalories). */
     private const val MAX_STEPS = 1_000_000
     private const val MAX_DISTANCE_MM = 1_000_000_000L
     private const val MAX_ENERGY_CAL = 1_000_000_000L
+
+    /** And for a heart rate. */
+    private const val MAX_BPM = 300
 
     /** A watch keeps its minutes for 30 days; a day more for two clocks that differ. */
     private const val KEPT_MS = 31 * 24 * 60 * 60_000L

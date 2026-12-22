@@ -51,7 +51,6 @@ import sh.hnet.secondos.protocol.wire.Frame
 import sh.hnet.secondos.protocol.wire.Goodbye
 import sh.hnet.secondos.protocol.wire.GoodbyeReason
 import sh.hnet.secondos.protocol.wire.HealthKinds
-import sh.hnet.secondos.protocol.wire.HealthSegment
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
 import sh.hnet.secondos.protocol.wire.HealthWanted
@@ -217,8 +216,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The kinds of them it writes down ([HealthKinds]). */
     private var healthKinds = 0
 
-    /** The quarters sent and not answered yet, their token and when they left (elapsed real time): one message at a time. */
-    private var healthSent: List<HealthSegment>? = null
+    /** What was sent and not answered yet, the last token given and when that left (elapsed real time): one message at a time. */
+    private var healthSent: HealthSegments? = null
     private var healthToken = 0
     private var healthSentAt = 0L
 
@@ -510,16 +509,23 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                 val sent = healthSent
                 if (sent != null && message.token == healthToken) {
                     healthSent = null
-                    // What the phone took the health app counts as taken. All of it, and recorded: what waits behind
-                    // follows now. Less, or not recorded (the same quarters would go again at once, for as long as
-                    // that lasts – review): the rest waits for the next quarter, or for the phone to want it again
-                    val taken = message.taken.coerceIn(0, sent.size)
+                    // What the phone took the health app counts as taken. All of it, or with more waiting behind, and
+                    // recorded: that follows now – one thing that must wait (a day that hasn't begun where the phone
+                    // is) doesn't hold up everything else (review). Less, or not recorded (the same would go again
+                    // at once, for as long as that lasts – review): the rest waits for the next quarter, or for the
+                    // phone to want it again
+                    val taken = HealthSegments(
+                        sent.token,
+                        sent.segments.take(message.taken.coerceAtLeast(0)),
+                        heart = sent.heart.take(message.heart.coerceAtLeast(0)),
+                        resting = sent.resting.take(message.resting.coerceAtLeast(0)),
+                    )
                     val phone = phoneStatic
                     // The kinds it wrote are its latest word on what it takes: it may have been allowed another kind,
                     // or lost one, since it last said so, and says that next
                     healthKinds = HealthKinds.of(message.kinds)
-                    val recorded = taken > 0 && phone != null && bridge.health.taken(sent.take(taken), phone, healthKinds)
-                    if (recorded && taken == sent.size) sendHealth()
+                    val recorded = !taken.empty && phone != null && bridge.health.taken(taken, phone, healthKinds)
+                    if (recorded && (sent.more || taken == sent)) sendHealth()
                 }
             }
             is BlobChunk -> bridge.blobs.onChunk(message)
@@ -674,24 +680,28 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     }
 
     /**
-     * The quarters of an hour the phone hasn't got, if both sides want them to go – the watch's "Dane o zdrowiu" and
-     * the phone's word – and nothing sent before still waits for its answer. One message; the phone's answer brings
-     * the next. On the options thread.
+     * What the phone hasn't got of the health data, if both sides want them to go – the watch's "Dane o zdrowiu" and
+     * the phone's word – and nothing sent before still waits for its answer. One message for all there is to tell: a
+     * new kind of data joins it and never gets a message or a time of its own (health LOGIKA §51); the phone's
+     * answer brings the next. On the options thread.
      */
     private fun sendHealth() {
         if (!healthWanted || !bridge.store.healthToPhone) return
         // An answer that never came (a message lost with a link on its way down) doesn't hold the rest back for good
         if (healthSent != null && SystemClock.elapsedRealtime() - healthSentAt < HEALTH_ANSWER_MS) return
-        val pending = phoneStatic?.let { bridge.health.pending(it, healthKinds) } ?: return
-        if (pending.segments.isEmpty()) {
+        val pending = phoneStatic?.let { bridge.health.pending(it, healthKinds, healthToken + 1) } ?: return
+        if (pending.empty) {
             healthSent = null
             return
         }
-        healthToken++
-        healthSent = pending.segments
+        healthToken = pending.token
+        healthSent = pending
         healthSentAt = SystemClock.elapsedRealtime()
-        if (!trySend(HealthSegments(healthToken, pending.segments, pending.more))) healthSent = null
+        if (!trySend(pending)) healthSent = null
     }
+
+    /** Nothing of any kind in the message. */
+    private val HealthSegments.empty: Boolean get() = segments.isEmpty() && heart.isEmpty() && resting.isEmpty()
 
     /** Draws the picture asked for longest ago and answers with it; the next one waits for whatever else came meanwhile. */
     private fun drawNextPreview() {

@@ -38,6 +38,7 @@ import sh.hnet.secondos.protocol.wire.HealthTaken
 import sh.hnet.secondos.protocol.wire.HealthWanted
 import sh.hnet.secondos.protocol.wire.Message
 import java.io.IOException
+import java.time.ZoneId
 
 internal val Context.healthData: DataStore<Preferences> by preferencesDataStore("health")
 
@@ -66,8 +67,8 @@ data class HealthForwarding(val available: Boolean, val wanted: Boolean, val kin
 
 /**
  * The watch's health data on their way to Health Connect (health LOGIKA §29): the phone tells the watch whether it
- * takes them and which kinds of them it may write ([HealthWanted]), writes down the quarters of an hour the watch
- * then sends ([HealthSegments]) and says how many of them it took ([HealthTaken]). It keeps nothing of them itself –
+ * takes them and which kinds of them it may write ([HealthWanted]), writes down the quarters of an hour and the heart
+ * rate the watch then sends ([HealthSegments]) and says how much of them it took ([HealthTaken]). It keeps nothing of them itself –
  * only whether writing is on, what it has asked for and when it last wrote – and nothing of them reaches the log.
  * Off until turned on (the page "Dane o zdrowiu").
  */
@@ -190,23 +191,32 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
         }
     }
 
-    /** Writes down what can be written of [message] and tells the watch how many of its quarters are taken. */
+    /** Writes down what can be written of [message] and tells the watch how much of it is taken. */
     private suspend fun take(message: HealthSegments, send: suspend (Message) -> Unit) {
-        var taken = 0
         val state = now()
+        // With the kinds they were written with: the watch keeps what this phone has of everything
+        var answer = HealthTaken(message.token, kinds = state.kinds)
         if (state.on) {
-            val plan = HealthWrites.plan(message.segments, System.currentTimeMillis())
-            // Health Connect answers within a moment, or the quarters wait on the watch: a write that never came back
+            val now = System.currentTimeMillis()
+            val quarters = HealthWrites.quarters(message.segments, now)
+            val heart = HealthWrites.heart(message.heart, now)
+            val resting = HealthWrites.resting(message.resting, now, ZoneId.systemDefault())
+            // The time, but never lower than the last one used: Health Connect keeps what has the higher version, and
+            // on a phone whose clock was set back a day's new resting rate would be dropped without a word (review)
+            val version = maxOf(now, (saved.first()[RESTING_VERSION] ?: 0) + 1)
+            if (resting.writes.isNotEmpty()) edit { it[RESTING_VERSION] = version }
+            val batch = HealthBatch(quarters.writes, heart.writes, resting.writes, version)
+            // Health Connect answers within a moment, or all of it waits on the watch: a write that never came back
             // would hold up everything after it. One that arrives after all is the same records again, by their names
-            val outcome = if (plan.writes.isEmpty()) HealthConnect.Outcome.WRITTEN else {
+            val outcome = if (batch.empty) HealthConnect.Outcome.WRITTEN else {
                 val watch = watch()
-                withTimeoutOrNull(WRITE_TIMEOUT_MS) { connect.write(plan.writes, state.kinds, watch?.manufacturer, watch?.model) } ?: HealthConnect.Outcome.FAILED
+                withTimeoutOrNull(WRITE_TIMEOUT_MS) { connect.write(batch, state.kinds, watch?.manufacturer, watch?.model) } ?: HealthConnect.Outcome.FAILED
             }
             // Only what went wrong is logged: a line for every message would tell when there were steps
             when (outcome) {
                 HealthConnect.Outcome.WRITTEN -> {
-                    taken = plan.taken
-                    if (plan.writes.isNotEmpty()) edit { it[LAST_WRITTEN] = System.currentTimeMillis() }
+                    answer = answer.copy(taken = quarters.taken, heart = heart.taken, resting = resting.taken)
+                    if (!batch.empty) edit { it[LAST_WRITTEN] = System.currentTimeMillis() }
                 }
                 HealthConnect.Outcome.NOT_PERMITTED -> {
                     Log.i(TAG, "Health: not permitted")
@@ -215,8 +225,7 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
                 HealthConnect.Outcome.FAILED -> Log.i(TAG, "Health: not written")
             }
         }
-        // With the kinds they were written with: the watch keeps what this phone has of each quarter
-        say(send, HealthTaken(message.token, taken, state.kinds))
+        say(send, answer)
     }
 
     /** The watch as it names itself, for the records; null when its record can't be read. */
@@ -242,5 +251,6 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
         val ON = booleanPreferencesKey("on")
         val ASKED = intPreferencesKey("asked")
         val LAST_WRITTEN = longPreferencesKey("last_written")
+        val RESTING_VERSION = longPreferencesKey("resting_version")
     }
 }

@@ -83,6 +83,7 @@ import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.HealthSegments
+import sh.hnet.secondos.protocol.wire.HealthWorkout
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.IconRequest
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
@@ -707,8 +708,12 @@ class WatchLink(
             is MediaWanted -> media.onWanted(message.wanted, session.sendMessage)
             is MediaCommand -> media.onCommand(message)
             is BlobRequest -> media.onBlobRequested(message.hash, session.sendMessage)
-            is BlobChunk -> blobs.onChunk(message)
+            is BlobChunk -> {
+                blobs.onChunk(message)
+                health.onChunk(message, session.sendMessage)
+            }
             is HealthSegments -> health.onSegments(message, session.sendMessage)
+            is HealthWorkout -> health.onWorkout(message, session.sendMessage)
             is DismissNotification -> notifications.onDismissed(message.key, message.postTime)
             is IconRequest -> notifications.onIconRequested(message.hash, session.sendMessage)
             is RunAction -> notifications.onRunAction(message, session.sendMessage)

@@ -1,11 +1,18 @@
 package sh.hnet.secondos.health
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import sh.hnet.secondos.protocol.wire.HealthHeart
+import sh.hnet.secondos.protocol.wire.HealthPart
 import sh.hnet.secondos.protocol.wire.HealthResting
 import sh.hnet.secondos.protocol.wire.HealthSegment
 import sh.hnet.secondos.protocol.wire.HealthSegments
+import sh.hnet.secondos.protocol.wire.WorkoutBeats
+import sh.hnet.secondos.protocol.wire.WorkoutData
+import sh.hnet.secondos.protocol.wire.WorkoutPlace
+import sh.hnet.secondos.protocol.wire.WorkoutRoute
+import sh.hnet.secondos.protocol.wire.WorkoutStretch
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -22,9 +29,103 @@ class HealthWritesTest {
         val write = plan.writes[0]
         assertEquals(noon * 60_000, write.startMs)
         assertEquals(15 * 60_000L, write.endMs - write.startMs)
-        assertEquals("steps-$noon", write.stepsId)
-        assertEquals("distance-$noon", write.distanceId)
-        assertEquals("energy-$noon", write.energyId)
+        assertEquals(listOf(Counted("steps-$noon", write.startMs, write.endMs, 120)), write.ofSteps)
+        assertEquals(listOf(Counted("distance-$noon", write.startMs, write.endMs, 96_000)), write.ofDistance)
+        // None of what there is none of
+        assertEquals(emptyList<Counted>(), write.ofEnergy)
+    }
+
+    @Test fun aQuarterAWorkoutBeganInIsWrittenInItsParts() {
+        val before = HealthPart(0, 300_000, 20, 16_000, 568)
+        val after = HealthPart(300_000, 900_000, 100, 80_000, 2_840)
+        val write = HealthWrites.quarters(listOf(HealthSegment(noon, 120, 96_000, 3_408, listOf(before, after))), now).writes.single()
+        val start = noon * 60_000
+        // The first has the whole quarter's name: it takes the place of what was written whole
+        assertEquals(listOf(Counted("steps-$noon", start, start + 300_000, 20), Counted("steps-$noon-2", start + 300_000, start + 900_000, 100)), write.ofSteps)
+        assertEquals(listOf(Counted("distance-$noon", start, start + 300_000, 16_000), Counted("distance-$noon-2", start + 300_000, start + 900_000, 80_000)), write.ofDistance)
+        assertEquals(listOf(Counted("energy-$noon", start, start + 300_000, 568), Counted("energy-$noon-2", start + 300_000, start + 900_000, 2_840)), write.ofEnergy)
+        // A part with none of something is no record of it, and the name is the first one's that has any
+        val ride = HealthWrites.quarters(listOf(HealthSegment(noon, 20, 16_000, 60_568, listOf(HealthPart(0, 600_000, 0, 0, 60_000), HealthPart(600_000, 900_000, 20, 16_000, 568)))), now).writes.single()
+        assertEquals(listOf(Counted("steps-$noon", start + 600_000, start + 900_000, 20)), ride.ofSteps)
+        assertEquals(listOf("energy-$noon", "energy-$noon-2"), ride.ofEnergy.map { it.id })
+    }
+
+    @Test fun partsThatArentTheQuartersAreNotTaken() {
+        fun written(vararg parts: HealthPart) = HealthWrites.quarters(listOf(HealthSegment(noon, 120, 96_000, 3_408, parts.toList())), now).writes.single().parts.size
+        val before = HealthPart(0, 300_000, 20, 16_000, 568)
+        val after = HealthPart(300_000, 900_000, 100, 80_000, 2_840)
+        assertEquals(2, written(before, after))
+        // Over each other, out of order, past the quarter's end, turned round, too few steps, too much energy: the quarter goes whole
+        assertEquals(0, written(before, after.copy(from = 299_999)))
+        assertEquals(0, written(after, before))
+        assertEquals(0, written(before, after.copy(until = 900_001)))
+        assertEquals(0, written(before.copy(from = 300_000, until = 0), after))
+        assertEquals(0, written(before, after.copy(steps = 99)))
+        assertEquals(0, written(before, after.copy(energy = 2_841)))
+        // What was walked beside a bicycle is in no part: less of a way is right, more isn't
+        assertEquals(2, written(before.copy(distance = 0), after))
+        assertEquals(0, written(before.copy(distance = 16_001), after))
+    }
+
+    @Test fun aQuarterOfNothingButEnergyIsWritten() {
+        // A ride: no step in it
+        val plan = HealthWrites.quarters(listOf(HealthSegment(noon, 0, 0, 105_000)), now)
+        assertEquals(1, plan.taken)
+        assertEquals(emptyList<Counted>(), plan.writes.single().ofSteps + plan.writes.single().ofDistance)
+        assertEquals(listOf(105_000L), plan.writes.single().ofEnergy.map { it.amount })
+    }
+
+    /** An hour's workout that ended a minute ago. */
+    private val hour = WorkoutData(kind = "bike", start = now - 61 * 60_000, end = now - 60_000)
+
+    @Test fun aWorkoutIsWrittenOnceItIsOver() {
+        val plan = HealthWrites.workout(hour.copy(distance = 21_000_000, climbed = 6100, floors = 2), now)
+        val write = plan.write!!
+        assertTrue(plan.taken)
+        assertEquals("workout-${hour.start}", write.id)
+        assertEquals(listOf(21_000_000L, 6100L, 2L), listOf(write.distance, write.climbed, write.floors.toLong()))
+        // Over a moment from now, by the phone's clock: it waits
+        val early = HealthWrites.workout(hour, hour.end - 1)
+        assertTrue(early.write == null && !early.taken)
+        // Written under a clock that was wrong, or no workout at all: nothing to write, nor to wait for
+        for (none in listOf(hour.copy(start = 60_000, end = 120_000), hour.copy(end = hour.start), WorkoutData())) {
+            val nothing = HealthWrites.workout(none, now)
+            assertTrue(nothing.write == null && nothing.taken)
+        }
+        // However old: a watch keeps its workouts
+        assertTrue(HealthWrites.workout(hour.copy(start = hour.start - 200L * 24 * 3600_000, end = hour.end - 200L * 24 * 3600_000), now).write != null)
+    }
+
+    @Test fun pausesAndSetsFollowEachOther() {
+        val pauses = listOf(WorkoutStretch(600_000, 660_000), WorkoutStretch(3_000_000, 3_600_000))
+        val sets = listOf(WorkoutStretch(0, 40_000), WorkoutStretch(100_000, 160_000), WorkoutStretch(650_000, 700_000), WorkoutStretch(2_000_000, 1_999_000), WorkoutStretch(3_600_000, 3_700_000))
+        // The third began in a pause, the fourth ends before it began, the last is after the end: Health Connect would refuse all of it
+        assertEquals(
+            listOf(PartOfWorkout(0, 40_000, false), PartOfWorkout(100_000, 160_000, false), PartOfWorkout(600_000, 660_000, true), PartOfWorkout(3_000_000, 3_600_000, true)),
+            HealthWrites.workout(hour.copy(kind = "strength", pauses = pauses, sets = sets), now).write!!.parts,
+        )
+        // Nothing else has sets
+        assertEquals(2, HealthWrites.workout(hour.copy(pauses = pauses, sets = sets), now).write!!.parts.size)
+    }
+
+    @Test fun aWorkoutsHeartRateIsWrittenByTheQuarter() {
+        val beats = listOf(0L to 90, 1000L to 91, 1000L to 92, 2000L to 0, 899_999L to 120, 900_000L to 121, 3_600_000L to 130, 3_600_001L to 131)
+        val write = HealthWrites.workout(hour.copy(heart = WorkoutBeats.of(beats)), now).write!!
+        assertEquals(mapOf(0L to listOf(0L to 90, 1000L to 91, 899_999L to 120), 1L to listOf(900_000L to 121), 4L to listOf(3_600_000L to 130)), write.heart)
+        assertEquals("workout-${hour.start}-heart-1", write.heartId(1))
+    }
+
+    @Test fun aRouteTooLongForHealthConnectIsThinnedOut() {
+        fun place(at: Long, latitude: Double = 52.0) = WorkoutPlace(at, latitude, 21.0, 110.0, 4.0)
+        val short = hour.copy(route = WorkoutRoute.of(listOf(place(0), place(1000), place(1000), place(2000, 90.5), place(3000), place(3_600_001))))
+        assertEquals(listOf(0L, 1000L, 3000L), HealthWrites.workout(short, now).write!!.route.map { it.at })
+        val seconds = 8 * 3600
+        val long = hour.copy(start = hour.end - seconds * 1000L, route = WorkoutRoute.of(List(seconds) { place(it * 1000L) }))
+        val route = HealthWrites.workout(long, now).write!!.route
+        assertEquals(HealthWrites.MAX_PLACES, route.size)
+        // From its beginning to its end, evenly
+        assertEquals(listOf(0L, (seconds - 1) * 1000L), listOf(route.first().at, route.last().at))
+        assertTrue(route.zipWithNext { a, b -> b.at - a.at }.all { it in 1000..2000 })
     }
 
     @Test fun theEnergyOfAQuarterGoesWithIt() {
@@ -50,9 +151,9 @@ class HealthWritesTest {
     @Test fun whatCannotBeAQuarterOfStepsIsPassedOver() {
         val plan = HealthWrites.quarters(
             listOf(
-                // Not on a quarter of the clock, no steps, fewer than none, more than anyone walks, a distance below nothing, before 1970
+                // Not on a quarter of the clock, neither steps nor energy, fewer than none, more than anyone walks, a distance below nothing, before 1970
                 HealthSegment(noon + 1, 10, 8_000),
-                HealthSegment(noon, 0, 0),
+                HealthSegment(noon, 0, 8_000),
                 HealthSegment(noon, -5, 8_000),
                 HealthSegment(noon, 1_000_001, 8_000),
                 HealthSegment(noon, 10, -1),

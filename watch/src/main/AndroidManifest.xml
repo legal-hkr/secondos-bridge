@@ -35,6 +35,8 @@
     <uses-permission android:name="sh.hnet.watch.permission.FACES" />
     <!-- What the watch measured, kept by the health app, that the phone takes to Health Connect -->
     <uses-permission android:name="sh.hnet.watch.permission.HEALTH" />
+    <!-- The processor kept awake while a workout is on its way to the phone -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- No Internet. -->
 
     <!-- Persistent: started at boot, restarted by the system. Backup: allowBackup="false" covers Android 11, as Settings. -->

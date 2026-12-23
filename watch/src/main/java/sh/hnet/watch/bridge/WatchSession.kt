@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -54,6 +55,8 @@ import sh.hnet.secondos.protocol.wire.HealthKinds
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
 import sh.hnet.secondos.protocol.wire.HealthWanted
+import sh.hnet.secondos.protocol.wire.HealthWorkout
+import sh.hnet.secondos.protocol.wire.HealthWorkoutTaken
 import sh.hnet.secondos.protocol.wire.Hello
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.IconData
@@ -177,6 +180,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private val previewsWanted = ArrayDeque<FacePreviewRequest>()
     private val drawPreview = Runnable { drawNextPreview() }
     private var facesObserver: ContentObserver? = null
+    private var workoutsObserver: ContentObserver? = null
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     /** The time request in flight: its nonce and when it left (elapsed real time). */
@@ -209,6 +213,9 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     /** The phone speaks the health service. */
     private var health = false
 
+    /** … and knows of workouts (from the service's second version; they travel as blobs). */
+    private var workouts = false
+
     // The options thread only:
     /** The phone said it takes health data now ([HealthWanted]); nothing is sent before. */
     private var healthWanted = false
@@ -221,13 +228,28 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private var healthToken = 0
     private var healthSentAt = 0L
 
+    /** A workout named to the phone, until it answers: of these two, too, only one waits at a time. [kinds]: what it was read with. */
+    private class SentWorkout(val token: Int, val id: Long, val kinds: Int, val hash: String, val data: ByteArray) {
+        /** The phone asked for it: it gets it once. */
+        var asked = false
+    }
+
+    private var workoutSent: SentWorkout? = null
+    private val workoutTurns = WorkoutTurns()
+
+    /** While a workout is on its way: a watch that fell asleep in between would leave the rest of it for its next waking. */
+    private val workoutAwake = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SecondOS:workout").apply { setReferenceCounted(false) }
+
     /**
      * After each quarter of an hour, on the options thread. An alarm that doesn't wake the watch: on time while it is
      * awake, otherwise as it next wakes – a timer of the session's own would count only the time the watch is awake,
      * and a sleeping watch has nobody waiting for its steps.
      */
     private val healthAlarm = AlarmManager.OnAlarmListener {
-        if (!closed) sendHealth()
+        if (!closed) {
+            workoutTurns.begin()
+            sendHealth()
+        }
         // Under the lock close() takes: never set again after it closed
         synchronized(this) { if (!closed) scheduleHealth() }
     }
@@ -289,6 +311,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     faces = agreement.has(Service.FACES)
                     keptStyles = faces && (agreement.services[Service.FACES.id] ?: 0) >= 3
                     health = agreement.has(Service.HEALTH)
+                    workouts = optionBlobs && (agreement.services[Service.HEALTH.id] ?: 0) >= 2
                     media = blobs && agreement.has(Service.MEDIA)
                 }
             }
@@ -400,6 +423,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         }
         // A quarter of an hour that has ended is the phone's to get: looked at a moment after each (health LOGIKA §29)
         if (health) scheduleHealth()
+        if (workouts) onOptions { followWorkouts() }
         val events = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 when (intent.action) {
@@ -503,6 +527,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             is HealthWanted -> if (health) onOptions {
                 healthKinds = HealthKinds.of(message.kinds)
                 healthWanted = message.wanted && healthKinds != 0
+                workoutTurns.startAnew()
                 sendHealth()
             }
             is HealthTaken -> if (health) onOptions {
@@ -526,6 +551,19 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
                     healthKinds = HealthKinds.of(message.kinds)
                     val recorded = !taken.empty && phone != null && bridge.health.taken(taken, phone, healthKinds)
                     if (recorded && (sent.more || taken == sent)) sendHealth()
+                }
+            }
+            is HealthWorkoutTaken -> if (workouts) onOptions {
+                val sent = workoutSent
+                if (sent != null && message.token == sent.token) {
+                    letGoOfWorkout()
+                    healthKinds = HealthKinds.of(message.kinds)
+                    val phone = phoneStatic
+                    // With what it was read with, as far as the phone could write that; a kind it was allowed since
+                    // then brings the workout again
+                    val recorded = message.taken && phone != null && bridge.health.workoutTaken(sent.id, sent.kinds and healthKinds, phone, healthKinds)
+                    if (!recorded) workoutTurns.notTaken(sent.id)
+                    sendHealth()
                 }
             }
             is BlobChunk -> bridge.blobs.onChunk(message)
@@ -638,6 +676,14 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
     private fun sendBlob(hash: String, attemptsLeft: Int = BLOB_ATTEMPTS) {
         // Not a hash at all: nothing to answer, and nothing of the phone's to send back (review: an echo as long as a frame broke the bridge)
         if (!HASH.matches(hash)) return
+        val workout = workoutSent
+        if (workout != null && workout.hash == hash) {
+            if (!workout.asked) {
+                workout.asked = true
+                sendWorkout(workout, BlobAssembler.split(hash, workout.data))
+            }
+            return
+        }
         val data = bridge.optionSources.firstNotNullOfOrNull { it.blob(hash) } ?: bridge.faces.blob(hash)
         // A face's picture that the launcher named and can't give this moment – it has just started again, the face
         // hasn't drawn yet: asked again before the phone is told there is none, for the phone asks once (review)
@@ -679,17 +725,89 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         context.getSystemService(AlarmManager::class.java).setWindow(AlarmManager.RTC, now - now % quarter + quarter + HEALTH_SETTLE_MS, HEALTH_WINDOW_MS, "health", healthAlarm, bridge.optionsHandler)
     }
 
+    /** The phone gets a workout as soon as it is over, not with the next quarter (health LOGIKA §57). An image whose health app has none is followed for nothing, as with the faces. */
+    private fun followWorkouts() {
+        val over = object : ContentObserver(bridge.optionsHandler) {
+            override fun onChange(selfChange: Boolean) = onOptions {
+                workoutTurns.begin()
+                sendHealth()
+            }
+        }
+        synchronized(this) {
+            if (closed) return
+            try {
+                context.contentResolver.registerContentObserver(bridge.health.workouts, false, over)
+                workoutsObserver = over
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Workouts not followed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     /**
      * What the phone hasn't got of the health data, if both sides want them to go – the watch's "Dane o zdrowiu" and
-     * the phone's word – and nothing sent before still waits for its answer. One message for all there is to tell: a
-     * new kind of data joins it and never gets a message or a time of its own (health LOGIKA §51); the phone's
-     * answer brings the next. On the options thread.
+     * the phone's word – and nothing sent before still waits for its answer, which brings the next: the workouts,
+     * one after another, then the rest. On the options thread.
      */
     private fun sendHealth() {
-        if (!healthWanted || !bridge.store.healthToPhone) return
+        if (!healthMayGo()) return
+        if (!nameWorkout()) sendSegments()
+    }
+
+    private fun healthMayGo(): Boolean {
+        if (!healthWanted || !bridge.store.healthToPhone) return false
         // An answer that never came (a message lost with a link on its way down) doesn't hold the rest back for good
-        if (healthSent != null && SystemClock.elapsedRealtime() - healthSentAt < HEALTH_ANSWER_MS) return
-        val pending = phoneStatic?.let { bridge.health.pending(it, healthKinds, healthToken + 1) } ?: return
+        return (healthSent == null && workoutSent == null) || SystemClock.elapsedRealtime() - healthSentAt >= HEALTH_ANSWER_MS
+    }
+
+    /** Names the next workout the phone hasn't got: it asks for all of it by that name ([sendBlob]). False when there is none to go now. */
+    private fun nameWorkout(): Boolean {
+        // One that was never answered
+        workoutSent?.let { workoutTurns.notTaken(it.id) }
+        letGoOfWorkout()
+        val phone = phoneStatic
+        if (!workouts || healthKinds and HealthKinds.WORKOUTS == 0 || phone == null) return false
+        val workout = workoutTurns.next { bridge.health.workout(phone, healthKinds, it) } ?: return false
+        val data = workout.data?.encodeToSend()
+        if (data == null) {
+            workoutTurns.notTaken(workout.id)
+            return false
+        }
+        val sent = SentWorkout(++healthToken, workout.id, healthKinds, BlobAssembler.hash(data), data)
+        healthSent = null
+        workoutSent = sent
+        healthSentAt = SystemClock.elapsedRealtime()
+        workoutAwake.acquire(HEALTH_ANSWER_MS)
+        if (!trySend(HealthWorkout(sent.token, sent.hash))) letGoOfWorkout()
+        return true
+    }
+
+    /** No workout is on its way any more: answered, given up, or not to go after all. */
+    private fun letGoOfWorkout() {
+        workoutSent = null
+        if (workoutAwake.isHeld) workoutAwake.release()
+    }
+
+    /** [pieces] of a workout the phone asked for, one at a time: whatever else there is to say to the phone goes in between. */
+    private fun sendWorkout(workout: SentWorkout, pieces: List<BlobChunk>) {
+        // No longer waited for
+        if (workoutSent !== workout) return
+        // Turned off meanwhile, on the watch or on the phone: the rest stays here
+        if (!healthWanted || !bridge.store.healthToPhone || !trySend(pieces.first())) {
+            letGoOfWorkout()
+            return
+        }
+        healthSentAt = SystemClock.elapsedRealtime()
+        if (pieces.size > 1) onOptions { sendWorkout(workout, pieces.drop(1)) }
+    }
+
+    /**
+     * The quarters of an hour and the heart rate. One message for all there is to tell: a new kind of data joins it
+     * and never gets a message or a time of its own (health LOGIKA §51).
+     */
+    private fun sendSegments() {
+        if (!healthMayGo()) return
+        val pending = phoneStatic?.let { bridge.health.pending(it, healthKinds, inParts = workouts, healthToken + 1) } ?: return
         if (pending.empty) {
             healthSent = null
             return
@@ -863,6 +981,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         bridge.media.onSessionDown(sendNotification)
         bridge.blobs.onSessionDown(sendNotification)
         context.getSystemService(AlarmManager::class.java).cancel(healthAlarm)
+        if (workoutAwake.isHeld) workoutAwake.release()
         scope.cancel()
         // What the notifications handed over and the link never took
         outbox.close()
@@ -878,6 +997,8 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         unfollowOptions()
         facesObserver?.let { context.contentResolver.unregisterContentObserver(it) }
         facesObserver = null
+        workoutsObserver?.let { context.contentResolver.unregisterContentObserver(it) }
+        workoutsObserver = null
         // What of the options still waited to run
         bridge.optionsHandler.removeCallbacksAndMessages(this)
         secure?.close() ?: socket.close()

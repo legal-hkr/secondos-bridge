@@ -32,11 +32,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import sh.hnet.secondos.link.WatchRecord
 import sh.hnet.secondos.link.WatchStore
 import sh.hnet.secondos.protocol.crypto.CryptoFailure
+import sh.hnet.secondos.protocol.wire.BlobAssembler
+import sh.hnet.secondos.protocol.wire.BlobChunk
+import sh.hnet.secondos.protocol.wire.BlobRequest
 import sh.hnet.secondos.protocol.wire.HealthKinds
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
 import sh.hnet.secondos.protocol.wire.HealthWanted
+import sh.hnet.secondos.protocol.wire.HealthWorkout
+import sh.hnet.secondos.protocol.wire.HealthWorkoutTaken
 import sh.hnet.secondos.protocol.wire.Message
+import sh.hnet.secondos.protocol.wire.WorkoutData
 import java.io.IOException
 import java.time.ZoneId
 
@@ -68,8 +74,9 @@ data class HealthForwarding(val available: Boolean, val wanted: Boolean, val kin
 /**
  * The watch's health data on their way to Health Connect (health LOGIKA §29): the phone tells the watch whether it
  * takes them and which kinds of them it may write ([HealthWanted]), writes down the quarters of an hour and the heart
- * rate the watch then sends ([HealthSegments]) and says how much of them it took ([HealthTaken]). It keeps nothing of them itself –
- * only whether writing is on, what it has asked for and when it last wrote – and nothing of them reaches the log.
+ * rate the watch then sends ([HealthSegments]) and says how much of them it took ([HealthTaken]). A workout that is
+ * over is named to it ([HealthWorkout]); it asks for the rest by that name and writes it down once it is whole. It
+ * keeps nothing of them itself – only whether writing is on, what it has asked for and when it last wrote – and nothing of them reaches the log.
  * Off until turned on (the page "Dane o zdrowiu").
  */
 class HealthRelay(private val context: Context, private val store: WatchStore, private val scope: CoroutineScope) {
@@ -87,11 +94,21 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
         class Up(val send: suspend (Message) -> Unit) : Event
         class Down(val send: suspend (Message) -> Unit) : Event
         class Segments(val message: HealthSegments, val send: suspend (Message) -> Unit) : Event
+        class Workout(val message: HealthWorkout, val send: suspend (Message) -> Unit) : Event
+        class Piece(val chunk: BlobChunk, val send: suspend (Message) -> Unit) : Event
         data object Changed : Event
     }
 
     /** Everything about the session in one place, one after another: a write is finished before the next message is looked at. */
     private val events = Channel<Event>(Channel.UNLIMITED)
+
+    /** A workout on its way: what the watch called it, and what has come of it. */
+    private class Incoming(val message: HealthWorkout) {
+        val pieces = BlobAssembler()
+    }
+
+    /** Set by the events' own coroutine; also looked at by the link, whose other pictures and lists are no matter here. */
+    @Volatile private var incoming: Incoming? = null
 
     init {
         scope.launch { run() }
@@ -166,6 +183,15 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
         events.trySend(Event.Segments(message, send))
     }
 
+    fun onWorkout(message: HealthWorkout, send: suspend (Message) -> Unit) {
+        events.trySend(Event.Workout(message, send))
+    }
+
+    /** A piece of something the phone asked the watch for: a workout, if it is one of its own. */
+    fun onChunk(chunk: BlobChunk, send: suspend (Message) -> Unit) {
+        if (chunk.hash == incoming?.message?.hash) events.trySend(Event.Piece(chunk, send))
+    }
+
     private suspend fun run() {
         var session: (suspend (Message) -> Unit)? = null
         // What this session's watch was last told
@@ -175,18 +201,24 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
                 is Event.Up -> {
                     session = event.send
                     told = null
+                    incoming = null
                 }
                 is Event.Down -> if (session === event.send) {
                     session = null
                     told = null
+                    incoming = null
                 }
                 is Event.Segments -> if (session === event.send) take(event.message, event.send)
+                is Event.Workout -> if (session === event.send) ask(event.message, event.send)
+                is Event.Piece -> if (session === event.send) take(event.chunk, event.send)
                 Event.Changed -> Unit
             }
             // The watch hears whether the phone takes its data, and which kinds: at the session's start and whenever
             // that changes
             val send = session ?: continue
             val wanted = now().toWatch()
+            // Nothing of a workout that won't be written is kept
+            if (!wanted.wanted) incoming = null
             if (told != wanted && say(send, wanted)) told = wanted
         }
     }
@@ -222,10 +254,65 @@ class HealthRelay(private val context: Context, private val store: WatchStore, p
                     Log.i(TAG, "Health: not permitted")
                     refresh()
                 }
-                HealthConnect.Outcome.FAILED -> Log.i(TAG, "Health: not written")
+                HealthConnect.Outcome.REFUSED, HealthConnect.Outcome.FAILED -> Log.i(TAG, "Health: not written")
             }
         }
         say(send, answer)
+    }
+
+    /** Asks for the workout the watch named, if it can be written down now. */
+    private suspend fun ask(message: HealthWorkout, send: suspend (Message) -> Unit) {
+        val state = now()
+        if (state.on && state.kinds and HealthKinds.WORKOUTS != 0) {
+            incoming = Incoming(message)
+            say(send, BlobRequest(message.hash))
+        } else {
+            incoming = null
+            say(send, HealthWorkoutTaken(message.token, kinds = state.kinds))
+        }
+    }
+
+    /** The next piece of the workout asked for; with the last it is written down, and the watch is told. */
+    private suspend fun take(chunk: BlobChunk, send: suspend (Message) -> Unit) {
+        val coming = incoming?.takeIf { it.message.hash == chunk.hash } ?: return
+        val whole = coming.pieces.add(chunk)
+        if (whole == null && chunk.offset + chunk.data.size < chunk.total) return
+        incoming = null
+        val state = now()
+        // Not whole with its last piece, or the watch has it no more: said at once, so that the watch doesn't wait for a word
+        val taken = whole != null && state.on && state.kinds and HealthKinds.WORKOUTS != 0 && write(whole, state.kinds)
+        say(send, HealthWorkoutTaken(coming.message.token, taken, state.kinds))
+    }
+
+    /** False when the workout in [bytes] is to come again. What is none, or can't be written at all, isn't: it would come for ever, and the ones after it never. */
+    private suspend fun write(bytes: ByteArray, kinds: Int): Boolean {
+        val data = WorkoutData.decode(bytes)
+        if (data == null) {
+            Log.w(TAG, "Workout: not one")
+            return true
+        }
+        val plan = HealthWrites.workout(data, System.currentTimeMillis())
+        val write = plan.write ?: return plan.taken
+        val watch = watch()
+        return when (withTimeoutOrNull(WRITE_TIMEOUT_MS) { connect.write(write, kinds, watch?.manufacturer, watch?.model) } ?: HealthConnect.Outcome.FAILED) {
+            HealthConnect.Outcome.WRITTEN -> {
+                edit { it[LAST_WRITTEN] = System.currentTimeMillis() }
+                true
+            }
+            HealthConnect.Outcome.NOT_PERMITTED -> {
+                Log.i(TAG, "Workout: not permitted")
+                refresh()
+                false
+            }
+            HealthConnect.Outcome.REFUSED -> {
+                Log.w(TAG, "Workout: refused")
+                true
+            }
+            HealthConnect.Outcome.FAILED -> {
+                Log.i(TAG, "Workout: not written")
+                false
+            }
+        }
     }
 
     /** The watch as it names itself, for the records; null when its record can't be read. */

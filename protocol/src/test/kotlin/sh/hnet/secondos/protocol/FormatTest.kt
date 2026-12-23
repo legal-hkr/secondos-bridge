@@ -38,11 +38,14 @@ import sh.hnet.secondos.protocol.wire.KeptStyle
 import sh.hnet.secondos.protocol.wire.KeptStyleSet
 import sh.hnet.secondos.protocol.wire.HealthHeart
 import sh.hnet.secondos.protocol.wire.HealthKinds
+import sh.hnet.secondos.protocol.wire.HealthPart
 import sh.hnet.secondos.protocol.wire.HealthResting
 import sh.hnet.secondos.protocol.wire.HealthSegment
 import sh.hnet.secondos.protocol.wire.HealthSegments
 import sh.hnet.secondos.protocol.wire.HealthTaken
 import sh.hnet.secondos.protocol.wire.HealthWanted
+import sh.hnet.secondos.protocol.wire.HealthWorkout
+import sh.hnet.secondos.protocol.wire.HealthWorkoutTaken
 import sh.hnet.secondos.protocol.wire.KeptStyles
 import sh.hnet.secondos.protocol.wire.KeptStylesRequest
 import sh.hnet.secondos.protocol.wire.KeptValue
@@ -78,6 +81,11 @@ import sh.hnet.secondos.protocol.wire.StyleValue
 import sh.hnet.secondos.protocol.wire.TimeResponse
 import sh.hnet.secondos.protocol.wire.Unsupported
 import sh.hnet.secondos.protocol.wire.WatchFace
+import sh.hnet.secondos.protocol.wire.WorkoutBeats
+import sh.hnet.secondos.protocol.wire.WorkoutData
+import sh.hnet.secondos.protocol.wire.WorkoutPlace
+import sh.hnet.secondos.protocol.wire.WorkoutRoute
+import sh.hnet.secondos.protocol.wire.WorkoutStretch
 import java.security.SecureRandom
 
 /** Formats that must never change: the QR code, the advertising, the start characteristic, the messages' bytes. */
@@ -298,7 +306,7 @@ class FormatTest {
         assertEquals(HealthKinds.STEPS, HealthKinds.of(HealthWanted(true).kinds))
         assertEquals(HealthKinds.ENERGY, HealthKinds.of(HealthKinds.ENERGY or 64))
         assertEquals(0, HealthKinds.of(64))
-        assertEquals("0801" + "1007", hex(HealthWanted(true, kinds = HealthKinds.ALL)))
+        assertEquals("0801" + "101f", hex(HealthWanted(true, kinds = HealthKinds.ALL)))
         // A token, then each quarter – its first minute, its steps, their millimetres –, then "more follow"
         val segments = HealthSegments(token = 3, segments = listOf(HealthSegment(start = 900, steps = 120, distance = 96_000)), more = true)
         assertEquals("0803" + "1209" + "088407" + "1078" + "1880ee05" + "1801", hex(segments))
@@ -310,6 +318,10 @@ class FormatTest {
         assertEquals("0807" + "10c801", hex(HealthTaken(token = 7, taken = 200)))
         // What was written of them, when the phone says so
         assertEquals("0807" + "10c801" + "1803", hex(HealthTaken(token = 7, taken = 200, kinds = 3)))
+        // A quarter a workout began in, in its parts after the calories: from and until in milliseconds, then what each has
+        val parted = HealthSegments(token = 3, segments = listOf(HealthSegment(900, 120, 96_000, 3_408, listOf(HealthPart(0, 300_000, 20, 16_000, 568), HealthPart(300_000, 900_000, 100, 80_000, 2_840)))))
+        assertEquals("0803" + "122d" + "088407" + "1078" + "1880ee05" + "20d01a" + "2a0c" + "10e0a712" + "1814" + "20807d" + "28b804" + "2a11" + "08e0a712" + "10a0f736" + "1864" + "2080f104" + "289816", hex(parted))
+        assertEquals(parted, Codec.decode(Codec.frame(parted)))
         // The heart rate after the steps: each measurement – its time in seconds, the beats a minute –, then each day's resting one
         val beats = HealthSegments(token = 3, heart = listOf(HealthHeart(at = 1_782_000_000, bpm = 74)), resting = listOf(HealthResting(day = 20_809, bpm = 58)))
         assertEquals("0803" + "2208" + "0880d3dcd106" + "104a" + "2a06" + "08c9a201" + "103a", hex(beats))
@@ -329,6 +341,79 @@ class FormatTest {
             resting = List(HealthSegments.MAX) { HealthResting(Long.MAX_VALUE, Int.MAX_VALUE) },
         )
         assertTrue(Codec.frame(full).body.size < 16 * 1024)
+        // Nor would every one of its quarters in as many parts as there are seldom in one
+        val parts = List(4) { HealthPart(900_000, 900_000, Int.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE) }
+        assertTrue(Codec.frame(full.copy(segments = full.segments.map { it.copy(parts = parts) })).body.size < 60 * 1024)
+    }
+
+    @Test fun workoutGolden() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        assertEquals("0804" + "12026162", hex(HealthWorkout(4, "ab")))
+        assertEquals("0804" + "1001" + "181f", hex(HealthWorkoutTaken(4, taken = true, kinds = 31)))
+        // Not taken is nothing said
+        assertEquals("0804", hex(HealthWorkoutTaken(4)))
+        assertEquals(listOf(4, 5), listOf(HealthWorkout(4, "ab"), HealthWorkoutTaken(4)).map { Codec.frame(it).type })
+        assertEquals(Service.HEALTH.id, Codec.frame(HealthWorkout(4, "ab")).service)
+        // The workout itself, the blob: its kind and times, a pause, a set, the way, the climb and its floors, two readings and two positions
+        val workout = WorkoutData(
+            kind = "bike", start = 1000, end = 61_000, pauses = listOf(WorkoutStretch(10_000, 20_000)), sets = listOf(WorkoutStretch(0, 5000)), distance = 300_000, climbed = 6100, floors = 2,
+            heart = WorkoutBeats.of(listOf(500L to 90, 1500L to 92)),
+            route = WorkoutRoute.of(listOf(WorkoutPlace(1000, 52.0, 21.0, 110.5, 4.25), WorkoutPlace(2000, 52.0000100, 20.9999900, null, 3.0))),
+        )
+        assertEquals(
+            "0a0462696b65" + "10e807" + "18c8dc03" + "2207" + "08904e" + "10a09c01" + "2a03" + "108827" + "30e0a712" + "38d42f" + "4002" +
+                "4a0a" + "0a04f403e807" + "12025a5c" +
+                "5224" + "0a04e807e807" + "120780c8f4ef03c801" + "1a0780e2a2c801c701" + "2204d5ac0100" + "2a04a903ac02",
+            workout.encode().toHex(),
+        )
+        assertEquals(workout, WorkoutData.decode(workout.encode()))
+        assertEquals(listOf(500L to 90, 1500L to 92), workout.heart.readings())
+        val places = workout.route.places()
+        assertEquals(listOf(1000L, 2000L), places.map { it.at })
+        assertEquals(listOf(52.0, 52.00001), places.map { it.latitude })
+        assertEquals(listOf(21.0, 20.99999), places.map { it.longitude })
+        assertEquals(listOf(110.5, null), places.map { it.altitude })
+        assertEquals(listOf(4.25, 3.0), places.map { it.accuracy })
+    }
+
+    @Test fun whatIsNoWorkoutIsNone() {
+        assertNull(WorkoutData.decode(byteArrayOf(0x0a, 0x7f)))
+        // Times without their values, places without their heights
+        assertNull(WorkoutData.decode(WorkoutData(heart = WorkoutBeats(listOf(1, 2), listOf(90))).encode()))
+        assertNull(WorkoutData.decode(WorkoutData(route = WorkoutRoute(listOf(1), listOf(1), listOf(1), emptyList(), listOf(1))).encode()))
+    }
+
+    @Test fun roundingAWayOffDoesntAddUp() {
+        // A long way south-west in steps far below what is kept: the end is where it was all the same
+        val places = List(20_000) { WorkoutPlace(it * 1000L, 52.1 - it * 0.000_000_137, 21.2 - it * 0.000_000_211, null, 3.0) }
+        val last = WorkoutRoute.of(places).places().last()
+        assertEquals(places.last().latitude, last.latitude, 1e-7)
+        assertEquals(places.last().longitude, last.longitude, 1e-7)
+        // Around the world's other side the difference is still one that fits
+        val round = listOf(WorkoutPlace(0, -10.0, 179.9999, 5.0, 3.0), WorkoutPlace(1000, -10.0, -179.9999, 5.0, 3.0))
+        assertEquals(round, WorkoutRoute.of(round).places())
+    }
+
+    @Test fun aWorkoutTooLongToSendIsThinnedOut() {
+        val hours = 30
+        val seconds = hours * 3600
+        val long = WorkoutData(
+            kind = "hike", start = 1_782_000_000_000, end = 1_782_000_000_000 + seconds * 1000L,
+            heart = WorkoutBeats.of(List(seconds) { it * 1000L to 100 + it % 60 }),
+            route = WorkoutRoute.of(List(seconds) { WorkoutPlace(it * 1000L, 50 + it * 0.000_013, 20 + it * 0.000_017, 400 + it % 700 / 7.0, 3.0 + it % 5) }),
+        )
+        assertTrue(long.encode().size > BlobLimits.MAX)
+        val sent = long.encodeToSend()
+        assertTrue(sent.size <= BlobLimits.MAX)
+        // Some fifteen bytes a second, on a way that goes south and west as well
+        val back = long.copy(route = WorkoutRoute.of(long.route.places().map { it.copy(latitude = -it.latitude, longitude = -it.longitude) }))
+        assertTrue(back.encode().size < 15 * seconds)
+        val got = WorkoutData.decode(sent)!!
+        assertEquals(seconds / 2, got.route.size)
+        assertEquals(listOf(0L to 100, 2000L to 102), got.heart.readings().take(2))
+        // A shorter one goes as it is
+        val short = long.copy(heart = WorkoutBeats.of(long.heart.readings().take(3600)), route = WorkoutRoute())
+        assertArrayEquals(short.encode(), short.encodeToSend())
     }
 
     @Test fun dataOfNoBytesIsNamedAndNeverSent() {

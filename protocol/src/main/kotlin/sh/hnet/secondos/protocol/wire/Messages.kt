@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 import kotlinx.serialization.protobuf.ProtoIntegerType
 import kotlinx.serialization.protobuf.ProtoNumber
+import kotlinx.serialization.protobuf.ProtoPacked
 import kotlinx.serialization.protobuf.ProtoType
 import kotlinx.serialization.serializer
 import kotlin.reflect.KClass
@@ -42,8 +43,12 @@ enum class Service(val id: Int, val version: Int) {
      */
     FACES(8, 3),
 
-    /** What the watch measured, on its way to the phone's Health Connect ([HealthWanted] and what follows it). */
-    HEALTH(9, 1),
+    /**
+     * What the watch measured, on its way to the phone's Health Connect ([HealthWanted] and what follows it). 2: the
+     * workouts ([HealthWorkout] and what follows it); quarters of an hour in parts ([HealthSegment.parts]), and those
+     * without steps.
+     */
+    HEALTH(9, 2),
 }
 
 // ---- Core (service 0) ----
@@ -899,7 +904,13 @@ object HealthKinds {
     /** The heart rate: its measurements ([HealthHeart]) and the days' resting one ([HealthResting]). */
     const val HEART = 4
 
-    const val ALL = STEPS or ENERGY or HEART
+    /** Workouts ([WorkoutData]), with how high they climbed. */
+    const val WORKOUTS = 8
+
+    /** The routes of the workouts measured with GPS: they travel with their workouts, to a phone that may write them. */
+    const val ROUTES = 16
+
+    const val ALL = STEPS or ENERGY or HEART or WORKOUTS or ROUTES
 
     /**
      * The kinds a message names, of those this build knows. A phone that names none is one from before there were
@@ -955,6 +966,22 @@ data class HealthSegment(
     @ProtoNumber(3) val distance: Long = 0,
     /** The active energy spent on them, in calories (a thousandth of a kilocalorie). */
     @ProtoNumber(4) val energy: Long = 0,
+    /**
+     * The quarter in its parts, where a workout began or ended in it: what was made before that moment and what after
+     * it, in order; what is in none was empty. The sums above are of all of them – but for the way someone walked in
+     * the pauses of a ride, which is in no part: the ride's own ([WorkoutData.distance]) lies over that time.
+     */
+    @ProtoNumber(5) val parts: List<HealthPart> = emptyList(),
+)
+
+/** A stretch of a quarter of an hour, [from] up to [until] in milliseconds from its start, and what of the quarter was made in it, as [HealthSegment] tells it. */
+@Serializable
+data class HealthPart(
+    @ProtoNumber(1) val from: Int = 0,
+    @ProtoNumber(2) val until: Int = 0,
+    @ProtoNumber(3) val steps: Int = 0,
+    @ProtoNumber(4) val distance: Long = 0,
+    @ProtoNumber(5) val energy: Long = 0,
 )
 
 /** One measurement of the heart rate: when, in seconds since 1970 (UTC), and the beats a minute. */
@@ -990,6 +1017,182 @@ data class HealthTaken(
     @ProtoNumber(4) val heart: Int = 0,
     @ProtoNumber(5) val resting: Int = 0,
 ) : Message
+
+/**
+ * A workout that is over, for a phone that takes them ([HealthKinds.WORKOUTS]): all of it is the blob named [hash]
+ * ([WorkoutData]), which the phone asks for ([BlobRequest]) – with its route it can be more than a frame holds. One
+ * at a time, and none while [HealthSegments] wait for their answer; answered with [HealthWorkoutTaken].
+ */
+@Serializable
+data class HealthWorkout(
+    /** Given back in [HealthWorkoutTaken]. */
+    @ProtoNumber(1) val token: Int,
+    @ProtoNumber(2) val hash: String = "",
+) : Message
+
+/** The phone's answer to [HealthWorkout]: whether the watch is to count it as taken – written down, or of no use to anyone. */
+@Serializable
+data class HealthWorkoutTaken(
+    @ProtoNumber(1) val token: Int,
+    @ProtoNumber(2) val taken: Boolean = false,
+    /** What the phone was allowed when it wrote, as [HealthTaken.kinds]. */
+    @ProtoNumber(3) val kinds: Int = 0,
+) : Message
+
+/** A stretch of a workout, in milliseconds from its start: [from] up to [until]. */
+@Serializable
+data class WorkoutStretch(@ProtoNumber(1) val from: Long = 0, @ProtoNumber(2) val until: Long = 0)
+
+/**
+ * A workout as it travels: a blob of its own ([HealthWorkout]). Its times are in milliseconds, [start] and [end]
+ * since 1970, the others from the start. What it was on foot – the steps, their way – and its active energy are in the
+ * quarters of an hour ([HealthSegment]), and here only what isn't.
+ */
+@Serializable
+data class WorkoutData(
+    /** The kind's key, the watch's own ("walk", "bike", …): one the phone doesn't know is a workout of another kind. */
+    @ProtoNumber(1) val kind: String = "",
+    @ProtoNumber(2) val start: Long = 0,
+    @ProtoNumber(3) val end: Long = 0,
+    @ProtoNumber(4) val pauses: List<WorkoutStretch> = emptyList(),
+    /** The sets of a strength training. The time between them is the workout's as well (owner's D180). */
+    @ProtoNumber(5) val sets: List<WorkoutStretch> = emptyList(),
+    /** The way in millimetres that something carried whoever trained – a bicycle, a horse, skates; 0 for a way on foot. */
+    @ProtoNumber(6) val distance: Long = 0,
+    /** How high it climbed, in millimetres, and how many floors that is; 0: not told. */
+    @ProtoNumber(7) val climbed: Long = 0,
+    @ProtoNumber(8) val floors: Int = 0,
+    @ProtoNumber(9) val heart: WorkoutBeats = WorkoutBeats(),
+    @ProtoNumber(10) val route: WorkoutRoute = WorkoutRoute(),
+) {
+    fun encode(): ByteArray = Codec.protoBuf.encodeToByteArray(serializer(), this)
+
+    /**
+     * Encoded so that it can be sent: a workout of more than [BlobLimits.MAX] – some twenty hours with GPS – leaves
+     * out every other reading and position, until it is small enough.
+     */
+    fun encodeToSend(): ByteArray {
+        var data = this
+        while (true) {
+            val bytes = data.encode()
+            if (bytes.size <= BlobLimits.MAX || data.heart.size + data.route.size < 2) return bytes
+            data = data.copy(heart = data.heart.halved(), route = data.route.halved())
+        }
+    }
+
+    companion object {
+        /** The workout in [bytes], or null for anything that isn't one. */
+        fun decode(bytes: ByteArray): WorkoutData? = try {
+            Codec.protoBuf.decodeFromByteArray(serializer(), bytes).takeIf { it.heart.sound && it.route.sound }
+        } catch (e: kotlinx.serialization.SerializationException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: IndexOutOfBoundsException) {
+            null
+        }
+    }
+}
+
+/**
+ * The heart rate of a workout, a reading a second: when – [after] the one before it, the first after the workout's
+ * start, in milliseconds – and the beats a minute, side by side.
+ */
+@Serializable
+data class WorkoutBeats(
+    @ProtoNumber(1) @ProtoPacked val after: List<Int> = emptyList(),
+    @ProtoNumber(2) @ProtoPacked val bpm: List<Int> = emptyList(),
+) {
+    val size: Int get() = after.size
+    internal val sound: Boolean get() = bpm.size == after.size
+
+    /** Each reading: its time from the workout's start, and the beats. */
+    fun readings(): List<Pair<Long, Int>> {
+        var at = 0L
+        return after.indices.map { index ->
+            at += after[index]
+            at to bpm[index]
+        }
+    }
+
+    internal fun halved(): WorkoutBeats = of(readings().filterIndexed { index, _ -> index % 2 == 0 })
+
+    companion object {
+        /** [readings] in order, each with its time from the workout's start. */
+        fun of(readings: List<Pair<Long, Int>>): WorkoutBeats {
+            var before = 0L
+            return WorkoutBeats(readings.map { (at, _) -> (at - before).toInt().also { before = at } }, readings.map { it.second })
+        }
+    }
+}
+
+/** A position of a workout's route: when, in milliseconds from its start, where, in degrees, how high, in metres over the ellipsoid (null: not told), and how exact the place is, in metres. */
+data class WorkoutPlace(val at: Long, val latitude: Double, val longitude: Double, val altitude: Double?, val accuracy: Double)
+
+/**
+ * A workout's route, position by position, side by side: the times as [WorkoutBeats.after]; the places in
+ * ten-millionths of a degree – a centimetre –, each from the one before; the altitudes and how exact the places are
+ * in centimetres. What can be below nothing is written as ProtoBuf's signed numbers are ([folded]) – here by hand: in
+ * lists the serializer takes no notice of [ProtoIntegerType.SIGNED], and gives every step south ten bytes.
+ */
+@Serializable
+data class WorkoutRoute(
+    @ProtoNumber(1) @ProtoPacked val after: List<Int> = emptyList(),
+    @ProtoNumber(2) @ProtoPacked val latitude: List<Long> = emptyList(),
+    @ProtoNumber(3) @ProtoPacked val longitude: List<Long> = emptyList(),
+    /** One more than the altitude folded; 0: the satellites didn't tell it. */
+    @ProtoNumber(4) @ProtoPacked val altitude: List<Long> = emptyList(),
+    @ProtoNumber(5) @ProtoPacked val accuracy: List<Int> = emptyList(),
+) {
+    val size: Int get() = after.size
+    internal val sound: Boolean get() = latitude.size == size && longitude.size == size && altitude.size == size && accuracy.size == size
+
+    fun places(): List<WorkoutPlace> {
+        var at = 0L
+        var north = 0L
+        var east = 0L
+        return after.indices.map { index ->
+            at += after[index]
+            north += unfolded(latitude[index])
+            east += unfolded(longitude[index])
+            WorkoutPlace(at, north / DEGREE, east / DEGREE, altitude[index].takeIf { it != 0L }?.let { unfolded(it - 1) / METRE }, accuracy[index] / METRE)
+        }
+    }
+
+    internal fun halved(): WorkoutRoute = of(places().filterIndexed { index, _ -> index % 2 == 0 })
+
+    companion object {
+        private const val DEGREE = 1e7
+        private const val METRE = 100.0
+
+        /** 0, −1, 1, −2, 2 … as 0, 1, 2, 3, 4 …: small either side of nothing. */
+        private fun folded(value: Long): Long = (value shl 1) xor (value shr 63)
+
+        private fun unfolded(value: Long): Long = (value ushr 1) xor -(value and 1)
+
+        /** [places] in order. */
+        fun of(places: List<WorkoutPlace>): WorkoutRoute {
+            // Each from where the last one was told to be, not from where it was: what is rounded off doesn't add up
+            var before = 0L
+            var north = 0L
+            var east = 0L
+            val after = ArrayList<Int>(places.size)
+            val latitude = ArrayList<Long>(places.size)
+            val longitude = ArrayList<Long>(places.size)
+            for (place in places) {
+                after += (place.at - before).toInt()
+                before = place.at
+                val up = Math.round(place.latitude * DEGREE)
+                val right = Math.round(place.longitude * DEGREE)
+                latitude += folded(up - north)
+                longitude += folded(right - east)
+                north = up
+                east = right
+            }
+            return WorkoutRoute(after, latitude, longitude, places.map { place -> place.altitude?.let { folded(Math.round(it * METRE)) + 1 } ?: 0 }, places.map { Math.round(it.accuracy * METRE).toInt() })
+        }
+    }
+}
 
 /**
  * One protocol frame inside the encrypted channel: which service and message type, an id, the id it answers, and
@@ -1054,6 +1257,8 @@ object Codec {
         entry<HealthWanted>(Service.HEALTH, 1),
         entry<HealthSegments>(Service.HEALTH, 2),
         entry<HealthTaken>(Service.HEALTH, 3),
+        entry<HealthWorkout>(Service.HEALTH, 4),
+        entry<HealthWorkoutTaken>(Service.HEALTH, 5),
     )
 
     private inline fun <reified T : Message> entry(service: Service, type: Int) = Entry(T::class, service, type, serializer<T>())

@@ -32,6 +32,7 @@ import sh.hnet.secondos.ui.components.settingsRowColors
 /** A license the shipped components come under; [text] is its full text in res/raw. */
 private enum class License(@param:StringRes val label: Int, @param:RawRes val text: Int) {
     APACHE(R.string.label_apache_license, R.raw.apache_license_2_0),
+    BSD(R.string.label_bsd_license, R.raw.bsd_3_clause_protobuf),
     MIT_BOUNCY_CASTLE(R.string.label_mit_license, R.raw.mit_license_bouncy_castle),
 }
 
@@ -42,6 +43,7 @@ private enum class License(@param:StringRes val label: Int, @param:RawRes val te
  */
 private val COMPONENTS = listOf(
     "AndroidX (Jetpack Compose, Material 3, Navigation 3, DataStore, Lifecycle, Activity, Core, CameraX)" to License.APACHE,
+    "Protocol Buffers (in DataStore)" to License.BSD,
     "Kotlin" to License.APACHE,
     "kotlinx.coroutines" to License.APACHE,
     "kotlinx.serialization" to License.APACHE,

@@ -29,6 +29,7 @@
     <string name="header_watch">Watch</string>
     <string name="label_always_on">Always-on screen</string>
     <string name="label_apache_license">Apache License 2.0</string>
+    <string name="label_bsd_license">BSD 3-Clause License</string>
     <string name="label_bluetooth_off_state">Bluetooth off</string>
     <string name="label_code">Code from the watch</string>
     <string name="label_connected">Connected</string>

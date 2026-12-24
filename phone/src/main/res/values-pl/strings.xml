@@ -28,6 +28,7 @@
     <string name="header_watch">Zegarek</string>
     <string name="label_always_on">Zawsze włączony ekran</string>
     <string name="label_apache_license">Apache License 2.0</string>
+    <string name="label_bsd_license">BSD 3-Clause License</string>
     <string name="label_bluetooth_off_state">Bluetooth wyłączony</string>
     <string name="label_code">Kod z zegarka</string>
     <string name="label_connected">Połączono</string>

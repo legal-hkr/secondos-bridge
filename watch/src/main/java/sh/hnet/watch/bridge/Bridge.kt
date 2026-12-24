@@ -134,7 +134,8 @@ class Bridge(internal val context: Context) {
         override val qrOffer: QrPayload? get() = synchronized(lock) { offer?.qr }
 
         override fun beginPairing(): Boolean = synchronized(lock) {
-            if (pairingInFlight || offer == null) false else true.also { pairingInFlight = true }
+            // With no code shown nobody else is pairing: the handshake then says that the code isn't valid any more
+            if (pairingInFlight) false else true.also { pairingInFlight = true }
         }
 
         override fun endPairing() = synchronized(lock) { pairingInFlight = false }
@@ -348,21 +349,22 @@ class Bridge(internal val context: Context) {
     /** The pairing screen opens: a new code (watch SPEC §3.2.2); null with a phone already (one phone at a time). */
     fun startPairing(): Bundle? {
         if (store.phoneKey != null) return null
-        synchronized(lock) {
-            newOfferLocked()
+        val stray = synchronized(lock) {
             lastKeepAlive = SystemClock.elapsedRealtime()
+            // Opened again while a phone is being paired: that pairing goes on, and the screen shows it
+            if (offer != null && pairingUnderWay()) return state()
+            offer?.bondAddress.also { newOfferLocked() }
         }
+        // Whoever bonded for the code before has no use for the bond: nobody else would know of it
+        stray?.let(::removeBond)
         pairingJob?.cancel()
         pairingJob = scope.launch {
             while (true) {
                 delay(10_000)
                 val current = synchronized(lock) { offer } ?: break
-                // Settings went quiet (its screen closed without saying so): pairing ends
-                if (SystemClock.elapsedRealtime() - lastKeepAlive > KEEP_ALIVE_MS) {
-                    endPairingScreen()
-                    break
-                }
-                if (System.currentTimeMillis() > current.expiresAt) synchronized(lock) { if (offer === current && !pairingInFlight) newOfferLocked(keepBond = true) }
+                // Settings went quiet (its screen closed without saying so, or with a pairing under way): pairing ends
+                if (SystemClock.elapsedRealtime() - lastKeepAlive > KEEP_ALIVE_MS && endPairingScreen()) break
+                if (System.currentTimeMillis() > current.expiresAt) synchronized(lock) { if (offer === current && !pairingUnderWay()) newOfferLocked(keepBond = true) }
             }
         }
         return state()
@@ -374,18 +376,19 @@ class Bridge(internal val context: Context) {
 
     /**
      * The pairing screen closed. A pairing under way is left to finish (review: closing it during "Łączenie…" removed
-     * the new phone's bond); the keep-alive ends the offer later if it doesn't.
+     * the new phone's bond); the offer ends soon after it, should it fail.
      */
     fun stopPairing() {
-        if (pairingUi == LinkContract.PAIRING_CONNECTING || synchronized(lock) { pairingInFlight }) {
-            lastKeepAlive = 0
-            return
-        }
-        endPairingScreen()
+        if (!endPairingScreen()) lastKeepAlive = 0
     }
 
-    private fun endPairingScreen() {
+    /** A phone is in its handshake, or past it and being set up; neither lasts longer than the handshake's time limit. Under [lock]. */
+    private fun pairingUnderWay(): Boolean = pairingInFlight || pairingUi == LinkContract.PAIRING_CONNECTING
+
+    /** Ends the offer and all that came with it; false, and nothing changed, while a pairing is under way. */
+    private fun endPairingScreen(): Boolean {
         val stray = synchronized(lock) {
+            if (pairingUnderWay()) return false
             val bond = offer?.bondAddress
             offer = null
             bond
@@ -397,6 +400,7 @@ class Bridge(internal val context: Context) {
         store.pendingBond = null
         updateAdvertising()
         changed()
+        return true
     }
 
     /**

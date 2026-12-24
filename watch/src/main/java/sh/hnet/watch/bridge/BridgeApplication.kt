@@ -7,11 +7,15 @@ import android.app.Application
  * UI, its own uid (LOGIKA-1 D39 A).
  */
 class BridgeApplication : Application() {
-    lateinit var bridge: Bridge
+    /** Null until the process has begun: Android lets the providers be asked before. */
+    @Volatile var bridge: Bridge? = null
         private set
 
     override fun onCreate() {
         super.onCreate()
-        bridge = Bridge(this).also { it.start() }
+        // Known first, started after: starting tells whoever follows the state to read it (review: they found nothing yet)
+        val started = Bridge(this)
+        bridge = started
+        started.start()
     }
 }

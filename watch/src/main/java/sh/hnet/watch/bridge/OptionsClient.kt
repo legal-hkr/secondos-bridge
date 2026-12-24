@@ -57,7 +57,7 @@ class OptionsClient(private val context: Context, private val authority: String)
                 OptionChoice(
                     value = value.take(TEXT_LIMIT),
                     label = choice.getString("label").orEmpty().take(TEXT_LIMIT),
-                    iconHash = choice.getString("icon")?.takeIf { HASH.matches(it) }?.also { named += it },
+                    iconHash = choice.getString("icon")?.takeIf { BlobAssembler.isHash(it) }?.also { named += it },
                     detail = choice.getString("detail").orEmpty().take(TEXT_LIMIT),
                     sign = choice.getBoolean("sign"),
                 )
@@ -144,6 +144,5 @@ class OptionsClient(private val context: Context, private val authority: String)
 
         /** A list that travels as a blob: the apps of a watch. */
         const val LIST_LIMIT = 500
-        val HASH = Regex("[0-9a-f]{64}")
     }
 }

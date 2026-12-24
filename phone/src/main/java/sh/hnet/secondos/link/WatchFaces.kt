@@ -1,5 +1,6 @@
 package sh.hnet.secondos.link
 
+import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.FaceLimits
 import sh.hnet.secondos.protocol.wire.FacePhase
 import sh.hnet.secondos.protocol.wire.FacesState
@@ -28,7 +29,6 @@ fun WatchFaces.choice(id: String, request: Int): FaceChoice = when {
     else -> FaceChoice.DONE
 }
 
-private val HASH = Regex("[0-9a-f]{64}")
 
 /**
  * A state as the watch sent it, held to what a state may be: no more faces than [FaceLimits.FACES], each id once
@@ -40,7 +40,7 @@ internal fun FacesState.checked(): FacesState {
         .filter { it.id.isNotEmpty() && it.id.length <= FaceLimits.TEXT }
         .distinctBy { it.id }
         .take(FaceLimits.FACES)
-        .map { it.copy(name = it.name.take(FaceLimits.TEXT), pictureHash = it.pictureHash?.takeIf(HASH::matches)) }
+        .map { it.copy(name = it.name.take(FaceLimits.TEXT), pictureHash = it.pictureHash?.takeIf { hash -> BlobAssembler.isHash(hash) }) }
         .toList()
     return copy(faces = kept, current = current.takeIf { id -> kept.any { it.id == id } }.orEmpty(), answered = answered.coerceAtLeast(0))
 }

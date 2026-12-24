@@ -57,6 +57,7 @@ import sh.hnet.secondos.protocol.handshake.PhoneHandshake
 import sh.hnet.secondos.protocol.link.SecureChannel
 import sh.hnet.secondos.protocol.link.StreamFrameChannel
 import sh.hnet.secondos.protocol.wire.Agreement
+import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.Codec
 import sh.hnet.secondos.protocol.wire.DeviceInfo
 import sh.hnet.secondos.protocol.wire.DeviceState
@@ -720,9 +721,9 @@ class WatchLink(
             is RunAction -> notifications.onRunAction(message, session.sendMessage)
             is FacesState -> _faces.value = WatchFaces(message.checked(), fresh = true)
             is FaceStyle -> _faceStyle.value = WatchFaceStyle(message.checked(), fresh = true)
-            is KeptStyles -> _keptStyles.value = WatchKeptStyles(message.hash?.takeIf { HASH.matches(it) }, message.answered.coerceAtLeast(0), message.token)
+            is KeptStyles -> _keptStyles.value = WatchKeptStyles(message.hash?.takeIf { BlobAssembler.isHash(it) }, message.answered.coerceAtLeast(0), message.token)
             is FacePreview -> _facePreviews.update { known ->
-                val hash = message.pictureHash?.takeIf { HASH.matches(it) }
+                val hash = message.pictureHash?.takeIf { BlobAssembler.isHash(it) }
                 (known + (message.token to hash)).let { all -> if (all.size > PREVIEWS_KEPT) all.entries.drop(all.size - PREVIEWS_KEPT).associate { it.toPair() } else all }
             }
             is OptionsState -> {
@@ -1033,7 +1034,6 @@ class WatchLink(
 
     companion object {
         private const val TAG = "WatchLink"
-        private val HASH = Regex("[0-9a-f]{64}")
 
         /** As many answers about pictures of options not applied as a page of them needs, and more. */
         private const val PREVIEWS_KEPT = 64

@@ -138,7 +138,10 @@ object PhoneHandshake {
 interface CodeAttempt {
     val code: String
 
-    /** The guess was wrong: the attempts left with this code; 0 when they are used up (the watch shows a new code). */
+    /**
+     * The attempt came to nothing – a wrong guess, or a phone that went away in the middle: the attempts left with
+     * this code; 0 when they are used up (the watch shows a new code). Told once.
+     */
     fun failed(): Int
 }
 
@@ -227,6 +230,19 @@ object WatchHandshake {
     private fun pairWithCode(channel: FrameChannel, state: WatchPairingState, openFrame: ByteArray, random: SecureRandom): Accepted {
         // The attempt is taken before anything is checked: parallel channels can't guess more often than the limit
         val attempt = state.reserveCodeAttempt() ?: refuse(channel, RefusalReason.CODE_EXPIRED)
+        var told = false
+        fun failed(): Int = attempt.failed().also { told = true }
+        try {
+            return prove(channel, state, attempt, ::failed, openFrame, random)
+        } catch (e: Exception) {
+            // Without a guess the attempt is gone too, and it may have been the last: the code on the screen was then
+            // refused until it ran out (review)
+            if (!told) failed()
+            throw e
+        }
+    }
+
+    private fun prove(channel: FrameChannel, state: WatchPairingState, attempt: CodeAttempt, failed: () -> Int, openFrame: ByteArray, random: SecureRandom): Accepted {
         val transcript = java.io.ByteArrayOutputStream()
         val pake = CodePake(isPhone = false, code = attempt.code, random = random)
 
@@ -241,7 +257,7 @@ object WatchHandshake {
             pake.receiveRound3(phone2.round3 ?: throw MalformedMessage("No round 3"))
         } catch (e: CryptoFailure) {
             // The usual cause: a different code. The attempt was taken already.
-            val left = attempt.failed()
+            val left = failed()
             if (left <= 0) refuse(channel, RefusalReason.TOO_MANY_ATTEMPTS, e) else refuse(channel, RefusalReason.WRONG_CODE, e, left)
         }
         send(PakeMessage(round3 = pake.round3()))

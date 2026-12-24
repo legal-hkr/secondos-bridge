@@ -78,7 +78,7 @@ class PhoneBlobs(context: Context) {
     /** The picture kept under [hash]; one the watch doesn't have is asked for, and null for now. */
     @Synchronized
     fun file(hash: String?): File? {
-        if (hash == null || !hash.matches(HASH)) return null
+        if (hash == null || !BlobAssembler.isHash(hash)) return null
         val file = File(directory, hash)
         if (file.exists()) {
             // The ones used last stay
@@ -90,10 +90,10 @@ class PhoneBlobs(context: Context) {
     }
 
     /** Whether [hash] is kept, without asking for it. */
-    fun has(hash: String?): Boolean = hash != null && hash.matches(HASH) && File(directory, hash).exists()
+    fun has(hash: String?): Boolean = hash != null && BlobAssembler.isHash(hash) && File(directory, hash).exists()
 
     /** The file a kept picture is read from, by its name alone ([BlobProvider]); null for anything that isn't one. */
-    fun kept(name: String?): File? = name?.takeIf { it.matches(HASH) }?.let { File(directory, it) }?.takeIf { it.exists() }
+    fun kept(name: String?): File? = name?.takeIf { BlobAssembler.isHash(it) }?.let { File(directory, it) }?.takeIf { it.exists() }
 
     /** A piece of a picture asked for. */
     fun onChunk(chunk: BlobChunk) {
@@ -138,6 +138,5 @@ class PhoneBlobs(context: Context) {
         /** How many pictures no longer in use stay: an album that comes back, a notification posted again. */
         const val SPARE = 8
         const val MAX_PX = NotificationLimits.PICTURE_PX * 2
-        val HASH = Regex("[0-9a-f]{64}")
     }
 }

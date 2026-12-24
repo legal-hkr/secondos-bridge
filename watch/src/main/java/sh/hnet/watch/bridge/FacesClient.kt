@@ -79,7 +79,7 @@ class FacesClient(private val context: Context) {
                     WatchFace(
                         id = id,
                         name = face.getString("name").orEmpty().take(FaceLimits.TEXT),
-                        pictureHash = face.getString("picture")?.takeIf { HASH.matches(it) },
+                        pictureHash = face.getString("picture")?.takeIf { BlobAssembler.isHash(it) },
                         visible = face.getBoolean("visible", true),
                         editable = face.getBoolean("editable", false),
                         failed = face.getBoolean("failed", false),
@@ -143,7 +143,7 @@ class FacesClient(private val context: Context) {
                 // person can change names an empty list – the phone can tell the two apart (review)
                 if (!bundle.containsKey("settings")) return@let FaceStyle(id)
                 val named = HashSet<String>()
-                fun hash(from: Bundle) = from.getString("icon")?.takeIf { HASH.matches(it) }?.also { named += it }
+                fun hash(from: Bundle) = from.getString("icon")?.takeIf { BlobAssembler.isHash(it) }?.also { named += it }
                 val settings = BundleCompat.getParcelableArrayList(bundle, "settings", Bundle::class.java).orEmpty().asSequence()
                     .mapNotNull { setting ->
                         val kind = when (setting.getString("kind")) {
@@ -214,7 +214,7 @@ class FacesClient(private val context: Context) {
         if (id.isEmpty() || id.length > FaceLimits.TEXT) return null
         return try {
             context.contentResolver.call(uri, "preview", id, Bundle().apply { putParcelableArrayList("values", bundles(values)) })
-                ?.getString("picture")?.takeIf { HASH.matches(it) }
+                ?.getString("picture")?.takeIf { BlobAssembler.isHash(it) }
                 ?.also { hash ->
                     previews.remove(hash)
                     previews.addLast(hash)
@@ -307,7 +307,6 @@ class FacesClient(private val context: Context) {
     private companion object {
         const val TAG = "FacesClient"
         const val AUTHORITY = "sh.hnet.watch.launcher.faces"
-        val HASH = Regex("[0-9a-f]{64}")
 
         /** As many pictures of options not applied as the launcher keeps. */
         const val PREVIEWS = 24

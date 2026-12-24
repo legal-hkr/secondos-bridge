@@ -112,7 +112,6 @@ private const val BLOB_RETRY_MS = 3000L
 private const val PREVIEWS_WANTED = 16
 
 /** A blob's name: a SHA-256 in hexadecimal. */
-private val HASH = Regex("[0-9a-f]{64}")
 
 /** The options the bridge keeps itself: an app's option under one of these keys isn't passed on. */
 private val OWN_OPTIONS = setOf(OptionKeys.FROM_PHONE_NOTIFICATIONS, OptionKeys.FROM_PHONE_MEDIA, OptionKeys.FROM_PHONE_TIME, OptionKeys.FROM_PHONE_HEALTH)
@@ -601,7 +600,12 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
         // The difference only, in seconds, and the zone: enough to see what was applied (no other data)
         Log.i(TAG, "Time from the phone: ${(utc - System.currentTimeMillis()) / 1000} s off, round trip $roundTrip ms, zone ${response.zoneId}")
         if (bridge.store.timeFromPhone) WatchPlatform.suggestPhoneTime(context, now, utc)
-        if (bridge.store.zoneFromPhone && response.zoneId != TimeZone.getDefault().id) WatchPlatform.suggestPhoneZone(context, response.zoneId)
+        if (bridge.store.zoneFromPhone) {
+            val current = TimeZone.getDefault().id
+            val zone = PhoneZone.of(response, current)
+            if (zone != response.zoneId) Log.i(TAG, "The watch's zone for it: ${zone ?: "none"}")
+            if (zone != null && zone != current) WatchPlatform.suggestPhoneZone(context, zone)
+        }
         send(timeStatus())
     }
 
@@ -675,7 +679,7 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
      */
     private fun sendBlob(hash: String, attemptsLeft: Int = BLOB_ATTEMPTS) {
         // Not a hash at all: nothing to answer, and nothing of the phone's to send back (review: an echo as long as a frame broke the bridge)
-        if (!HASH.matches(hash)) return
+        if (!BlobAssembler.isHash(hash)) return
         val workout = workoutSent
         if (workout != null && workout.hash == hash) {
             if (!workout.asked) {
@@ -904,8 +908,15 @@ class WatchSession(private val bridge: Bridge, private val socket: BluetoothSock
             if (closed) return
             unfollowOptions()
             val known = watched.filterNotNull()
-            known.flatMap { it.uris }.distinct().forEach { context.contentResolver.registerContentObserver(it, false, contents) }
             observer = contents
+            known.flatMap { it.uris }.distinct().forEach { uri ->
+                try {
+                    context.contentResolver.registerContentObserver(uri, false, contents)
+                } catch (e: SecurityException) {
+                    // An address nobody has, or not for the bridge: the others are followed all the same (as in followFaces)
+                    Log.w(TAG, "One option not followed: ${e.javaClass.simpleName}")
+                }
+            }
             val actions = known.flatMap { it.actions }.distinct()
             if (actions.isNotEmpty()) {
                 // Android's own broadcasts

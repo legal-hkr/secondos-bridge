@@ -300,7 +300,8 @@ class Pairing(private val context: Context, private val store: WatchStore, priva
             }
         } catch (e: LinkFailure) {
             Log.i(TAG, "Link failure: ${e.reason}: ${e.message}")
-            fail(if (e.reason == LinkFailure.Reason.NOT_FOUND) PairingFailure.NOT_FOUND else PairingFailure.PAIRING_FAILED)
+            // Bonding failed, before the code was used: the watch still shows the same one
+            fail(if (e.reason == LinkFailure.Reason.NOT_FOUND) PairingFailure.NOT_FOUND else PairingFailure.CONNECT_FAILED)
         } catch (e: Exception) {
             // IOException, CryptoFailure, a timeout: the channel or the keys failed
             // No secrets in these messages: the stack's and the protocol's own words, to tell the steps apart

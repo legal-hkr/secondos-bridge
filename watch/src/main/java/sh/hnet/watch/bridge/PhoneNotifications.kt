@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.DismissNotification
 import sh.hnet.secondos.protocol.wire.IconData
 import sh.hnet.secondos.protocol.wire.IconRequest
@@ -225,7 +226,7 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
     /** An icon asked for: kept, and the notifications waiting for it shown again with it. */
     @Synchronized
     fun onIcon(icon: IconData) {
-        if (send == null || icon.hash !in asked || icon.png.size > MAX_ICON_BYTES || !icon.hash.matches(HASH) || sha256(icon.png) != icon.hash) return
+        if (send == null || icon.hash !in asked || icon.png.size > MAX_ICON_BYTES || !BlobAssembler.isHash(icon.hash) || sha256(icon.png) != icon.hash) return
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(icon.png, 0, icon.png.size, bounds)
         if (bounds.outWidth !in 1..MAX_ICON_PX || bounds.outHeight !in 1..MAX_ICON_PX) return
@@ -436,12 +437,12 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         return id
     }
 
-    private fun hasIcon(hash: String?): Boolean = hash != null && hash.matches(HASH) && File(icons, hash).exists()
+    private fun hasIcon(hash: String?): Boolean = hash != null && BlobAssembler.isHash(hash) && File(icons, hash).exists()
 
     /** A phone app's icon for another use than a notification (what is played): as [icon], a bitmap. */
     @Synchronized
     fun appIcon(hash: String?): Bitmap? {
-        if (hash == null || !hash.matches(HASH)) return null
+        if (hash == null || !BlobAssembler.isHash(hash)) return null
         val file = File(icons, hash)
         if (file.exists()) BitmapFactory.decodeFile(file.path)?.let { return it }
         if (asked.add(hash)) send?.invoke(IconRequest(hash))
@@ -453,7 +454,7 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
 
     /** The icon kept under [hash]; one the watch doesn't have is asked for, once a session. */
     private fun icon(hash: String?): Icon? {
-        if (hash == null || !hash.matches(HASH)) return null
+        if (hash == null || !BlobAssembler.isHash(hash)) return null
         val file = File(icons, hash)
         if (file.exists()) BitmapFactory.decodeFile(file.path)?.let { return Icon.createWithBitmap(it) }
         if (asked.add(hash)) send?.invoke(IconRequest(hash))
@@ -507,7 +508,6 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         private const val MIN_POST_INTERVAL = 0.25
         private const val MAX_ICON_BYTES = 32 * 1024
         private const val MAX_ICON_PX = NotificationLimits.ICON_PX * 2
-        private val HASH = Regex("[0-9a-f]{64}")
         const val SCHEME = "phone-notification"
         const val ACTION_SCHEME = "phone-action"
 

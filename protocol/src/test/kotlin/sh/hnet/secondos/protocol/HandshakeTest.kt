@@ -48,6 +48,7 @@ class HandshakeTest {
         override val qrOffer: QrPayload? = null,
         private val numericCode: String? = null,
     ) : WatchPairingState {
+        /** Attempts told to have come to nothing. */
         var wrongCodes = 0
         var reserved = 0
         var pairing = false
@@ -160,6 +161,29 @@ class HandshakeTest {
         }
         // The code's attempts are taken: a fourth try, even with the right code, gets no check at all
         assertRefused(RefusalReason.CODE_EXPIRED) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "482913075", random) }, state) }
+    }
+
+    @Test fun aPhoneThatGoesAwayUsesItsAttemptUpAndTheWatchHearsOfIt() {
+        val state = State(watchKey, numericCode = "482913075")
+        // It opens the channel and is gone before its first word about the code
+        repeat(3) {
+            try {
+                connect({ ch ->
+                    PhoneHandshake.pairWithCode(object : FrameChannel by ch {
+                        override fun receive(): ByteArray = throw EOFException("Gone")
+                    }, phoneKey, "482913075", random)
+                }, state)
+                fail("Paired without an answer")
+            } catch (_: EOFException) {
+            }
+        }
+        // Told each time, once: after the last one the watch shows a new code
+        assertEquals(3, state.wrongCodes)
+        assertEquals(3, state.reserved)
+    }
+
+    @Test fun aCodeTypedWithNoneShownHasExpired() {
+        assertRefused(RefusalReason.CODE_EXPIRED) { connect({ ch -> PhoneHandshake.pairWithCode(ch, phoneKey, "482913075", random) }, State(watchKey)) }
     }
 
     @Test fun aSecondPairingAtOnceIsBusy() {

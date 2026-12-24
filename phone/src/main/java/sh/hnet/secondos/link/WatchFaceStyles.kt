@@ -1,5 +1,6 @@
 package sh.hnet.secondos.link
 
+import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.FaceLimits
 import sh.hnet.secondos.protocol.wire.FaceSchema
 import sh.hnet.secondos.protocol.wire.FaceStyle
@@ -28,13 +29,12 @@ data class WatchKeptStyles(val hash: String?, val answered: Int, val token: Int)
  */
 internal fun KeptStyleSet.checked(): KeptStyleSet? = takeIf { styles.size <= FaceLimits.FACES && styles.all { it.carried } && styles.distinctBy { it.id }.size == styles.size }
 
-private val HASH = Regex("[0-9a-f]{64}")
 
 private fun text(value: String) = value.isNotEmpty() && value.length <= FaceLimits.TEXT
 
 /** A face's values as the watch sent them, held to what they may be: each setting once, no more than a face has, ids as the link carries them. */
 internal fun FaceStyle.checked(): FaceStyle = copy(
-    schemaHash = schemaHash?.takeIf(HASH::matches),
+    schemaHash = schemaHash?.takeIf { hash -> BlobAssembler.isHash(hash) },
     values = values.asSequence()
         .filter { text(it.setting) && (it.option == null || text(it.option!!)) && (it.double == null || it.double!!.isFinite()) }
         .distinctBy { it.setting }
@@ -56,12 +56,12 @@ internal fun FaceSchema.checked(): FaceSchema = FaceSchema(
             setting.copy(
                 name = setting.name.take(FaceLimits.TEXT),
                 description = setting.description.take(FaceLimits.TEXT),
-                iconHash = setting.iconHash?.takeIf(HASH::matches),
+                iconHash = setting.iconHash?.takeIf { hash -> BlobAssembler.isHash(hash) },
                 options = setting.options.asSequence()
                     .filter { text(it.id) }
                     .distinctBy { it.id }
                     .take(FaceLimits.OPTIONS)
-                    .map { it.copy(name = it.name.take(FaceLimits.TEXT), iconHash = it.iconHash?.takeIf(HASH::matches)) }
+                    .map { it.copy(name = it.name.take(FaceLimits.TEXT), iconHash = it.iconHash?.takeIf { hash -> BlobAssembler.isHash(hash) }) }
                     .toList(),
                 parentSetting = setting.parentSetting.takeIf { parented },
                 parentOption = setting.parentOption.takeIf { parented },

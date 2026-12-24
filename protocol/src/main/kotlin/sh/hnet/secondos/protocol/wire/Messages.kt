@@ -655,6 +655,11 @@ class BlobAssembler {
 
         fun hash(data: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
 
+        private val HASH = Regex("[0-9a-f]{64}")
+
+        /** Whether [text] can be a [hash]: what the other side names becomes a file's name here. */
+        fun isHash(text: String): Boolean = HASH.matches(text)
+
         /** The name of no data at all: whoever holds this name has the data, without asking. */
         val EMPTY: String = hash(ByteArray(0))
     }

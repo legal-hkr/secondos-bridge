@@ -60,6 +60,7 @@ import sh.hnet.secondos.protocol.wire.NotificationSet
 import sh.hnet.secondos.protocol.wire.NotificationsWanted
 import sh.hnet.secondos.protocol.wire.OptionChoice
 import sh.hnet.secondos.protocol.wire.OptionChoices
+import sh.hnet.secondos.protocol.wire.OptionList
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.OptionsState
 import sh.hnet.secondos.protocol.wire.PhoneAction
@@ -235,6 +236,22 @@ class FormatTest {
         // The option names its list in field 9
         assertEquals("0a0174" + "4a026162", Codec.frame(OptionsState(0, listOf(OptionValue("t", choicesHash = "ab")))).body.toHex().substringAfter("1207"))
         assertEquals(option, (Codec.decode(Codec.frame(OptionsState(1, listOf(option)))) as OptionsState).options.single())
+    }
+
+    @Test fun aListOfNothingIsAValue() {
+        fun hex(message: sh.hnet.secondos.protocol.wire.Message) = Codec.frame(message).body.toHex()
+        // The list in field 10, each of its texts a field 1 of its own; an empty one is still there
+        assertEquals("0a0174" + "5206" + "0a0162" + "0a0161", hex(OptionsState(0, listOf(OptionValue("t", listValue = OptionList(listOf("b", "a")))))).substringAfter("120b"))
+        assertEquals("0a0174" + "5200", hex(OptionsState(0, listOf(OptionValue("t", listValue = OptionList())))).substringAfter("1205"))
+        assertEquals("0a0174" + "2a03" + "0a0161", hex(SetOption("t", listValue = OptionList(listOf("a")))))
+        assertEquals("0a0174" + "2a00", hex(SetOption("t", listValue = OptionList())))
+        val state = OptionsState(1, listOf(OptionValue("none", listValue = OptionList()), OptionValue("absent"), OptionValue("two", listValue = OptionList(listOf("b", "a")))))
+        assertEquals(state, Codec.decode(Codec.frame(state)))
+        assertEquals(SetOption("t", listValue = OptionList()), Codec.decode(Codec.frame(SetOption("t", listValue = OptionList()))))
+        // Whose a choice is and how its picture is drawn: fields 4 and 5, nothing on the wire for one that says neither
+        val choices = OptionChoices(listOf(OptionChoice("a", "Minutnik", "ab", detail = "Zegar", sign = true)))
+        assertEquals(choices, OptionChoices.decode(choices.encode()))
+        assertEquals("22055a65676172" + "2801", choices.encode().toHex().substringAfter("1a026162"))
     }
 
     @Test fun notificationPicturesGolden() {

@@ -183,7 +183,13 @@ data class OptionValue(
      * [OptionChoices], which the phone asks for as a blob ([BlobRequest]) – once, not with every state.
      */
     @ProtoNumber(9) val choicesHash: String? = null,
+    /** Several of its choices in an order (the tiles beside the face). */
+    @ProtoNumber(10) val listValue: OptionList? = null,
 )
+
+/** The value of an option that takes several texts in an order: a message of its own, as none of them is a value too – which a repeated field can't tell from no value. */
+@Serializable
+data class OptionList(@ProtoNumber(1) val values: List<String> = emptyList())
 
 /** An option's choices that travel as a blob ([OptionValue.choicesHash]): each value with the name to show for it. */
 @Serializable
@@ -207,10 +213,18 @@ data class OptionChoices(@ProtoNumber(1) val choices: List<OptionChoice> = empty
 
 /**
  * One choice: the [value] the option takes, its [label] in the watch's language (empty: the phone names it – the
- * choice of nothing), and its picture's hash, asked for as a blob (an app's icon).
+ * choice of nothing), and its picture's hash, asked for as a blob (an app's icon). [detail]: a second line, whose it
+ * is (a tile's app, called otherwise than the tile). [sign]: the picture is a shape in one color, to be drawn in the
+ * phone's own; otherwise it is shown as it is.
  */
 @Serializable
-data class OptionChoice(@ProtoNumber(1) val value: String, @ProtoNumber(2) val label: String = "", @ProtoNumber(3) val iconHash: String? = null)
+data class OptionChoice(
+    @ProtoNumber(1) val value: String,
+    @ProtoNumber(2) val label: String = "",
+    @ProtoNumber(3) val iconHash: String? = null,
+    @ProtoNumber(4) val detail: String = "",
+    @ProtoNumber(5) val sign: Boolean = false,
+)
 
 /** The phone changes an option; the watch applies it and sends a new [OptionsState]. */
 @Serializable
@@ -219,6 +233,8 @@ data class SetOption(
     @ProtoNumber(2) val boolValue: Boolean? = null,
     @ProtoNumber(3) val stringValue: String? = null,
     @ProtoNumber(4) @ProtoType(ProtoIntegerType.SIGNED) val numberValue: Long? = null,
+    /** All of them in their order, not a change of the watch's; one the watch doesn't have is passed over. */
+    @ProtoNumber(5) val listValue: OptionList? = null,
 ) : Message
 
 /**
@@ -234,6 +250,9 @@ object OptionKeys {
     /** The app a button opens: its component, flattened; empty for none. One of the choices behind [OptionValue.choicesHash]. */
     const val BUTTON_TOP = "button_top"
     const val BUTTON_BOTTOM = "button_bottom"
+
+    /** The tiles beside the watch face, an [OptionValue.listValue]: the visible ones in their order. The choices behind [OptionValue.choicesHash] are all there are, A–Z. */
+    const val TILES = "tiles"
 
     // Display
     const val ALWAYS_ON = "always_on"

@@ -10,6 +10,7 @@ import sh.hnet.secondos.protocol.wire.BlobAssembler
 import sh.hnet.secondos.protocol.wire.BlobLimits
 import sh.hnet.secondos.protocol.wire.OptionChoice
 import sh.hnet.secondos.protocol.wire.OptionChoices
+import sh.hnet.secondos.protocol.wire.OptionList
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.SetOption
 
@@ -19,10 +20,11 @@ import sh.hnet.secondos.protocol.wire.SetOption
  * each is read and written; the bridge passes them to the phone and the phone's changes back, without knowing one
  * from another: a new option needs nothing here. The providers' contract, `call` only:
  *
- * - `get`: every option, a bundle each in `options` – `key`, and of `bool`, `number`, `string` the one it has;
- *   `numbers` or `strings` when only some values are taken, or `choices` when they are many and have names and
- *   pictures (a bundle each: `value`, `label`, `icon` – a picture's hash); `writable` and `available` when false;
- * - `set`, the key as the argument: the value in the extras (`bool`, `number` or `string`);
+ * - `get`: every option, a bundle each in `options` – `key`, and of `bool`, `number`, `string` and `list` (several
+ *   texts in an order) the one it has; `numbers` or `strings` when only some values are taken, or `choices` when they
+ *   are many and have names and pictures (a bundle each: `value`, `label`, `icon` – a picture's hash –, `sign` when
+ *   that is a shape in one color, `detail` – a second line); `writable` and `available` when false;
+ * - `set`, the key as the argument: the value in the extras (`bool`, `number`, `string` or `list`);
  * - `picture`, a hash as the argument: the picture a choice named, as `bytes`;
  * - `watch`: what tells that an option changed – content addresses in `uris`, broadcasts in `actions`.
  *
@@ -52,7 +54,13 @@ class OptionsClient(private val context: Context, private val authority: String)
             val key = option.getString("key")?.takeIf { it.length <= KEY_LIMIT } ?: return@mapNotNull null
             val list = BundleCompat.getParcelableArrayList(option, "choices", Bundle::class.java)?.take(LIST_LIMIT)?.mapNotNull { choice ->
                 val value = choice.getString("value") ?: return@mapNotNull null
-                OptionChoice(value.take(TEXT_LIMIT), choice.getString("label").orEmpty().take(TEXT_LIMIT), choice.getString("icon")?.takeIf { HASH.matches(it) }?.also { named += it })
+                OptionChoice(
+                    value = value.take(TEXT_LIMIT),
+                    label = choice.getString("label").orEmpty().take(TEXT_LIMIT),
+                    iconHash = choice.getString("icon")?.takeIf { HASH.matches(it) }?.also { named += it },
+                    detail = choice.getString("detail").orEmpty().take(TEXT_LIMIT),
+                    sign = choice.getBoolean("sign"),
+                )
             }
             val listHash = list?.takeIf { it.isNotEmpty() }?.let { OptionChoices(it).encode() }?.let { bytes -> BlobAssembler.hash(bytes).also { lists[it] = bytes } }
             OptionValue(
@@ -65,6 +73,7 @@ class OptionsClient(private val context: Context, private val authority: String)
                 numberValue = if (option.containsKey("number")) option.getLong("number") else null,
                 numberChoices = option.getLongArray("numbers")?.take(CHOICES_LIMIT).orEmpty(),
                 stringChoices = option.getStringArray("strings")?.take(CHOICES_LIMIT)?.map { it.take(TEXT_LIMIT) }.orEmpty(),
+                listValue = option.getStringArrayList("list")?.let { list -> OptionList(list.take(CHOICES_LIMIT).map { it.take(TEXT_LIMIT) }) },
             )
         }.also {
             // Another set of lists than the last reading's: that one is kept a reading longer
@@ -86,6 +95,7 @@ class OptionsClient(private val context: Context, private val authority: String)
             option.boolValue?.let { putBoolean("bool", it) }
             option.numberValue?.let { putLong("number", it) }
             option.stringValue?.let { putString("string", it.take(TEXT_LIMIT)) }
+            option.listValue?.let { list -> putStringArrayList("list", ArrayList(list.values.take(CHOICES_LIMIT).map { it.take(TEXT_LIMIT) })) }
         }
         try {
             context.contentResolver.call(uri, "set", option.key, extras)

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
@@ -144,7 +145,16 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
     }
 
     fun onListenerDisconnected(service: NotificationListenerService) = post {
-        if (listener === service) listener = null
+        if (listener !== service) return@post
+        listener = null
+        // The user took the access away: nothing seen with it is kept or sent any more (review: every later session got the old set again). A passing disconnection reads everything anew
+        if (!context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(context, WatchListenerService::class.java))) {
+            current.clear()
+            missed.clear()
+            pictured.clear()
+            alerted.clear()
+            sendAll()
+        }
     }
 
     fun onPosted(sbn: StatusBarNotification) = post {
@@ -202,7 +212,10 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         if (started) sendReplies()
         this.send = if (wanted) send else null
         // A watch that takes no notifications from the phone is owed none
-        if (wanted) sendAll() else missed.clear()
+        if (!wanted) return@post missed.clear()
+        // Their pictures, which are made only for a watch that takes them
+        listener?.let(::reload)
+        sendAll()
     }
 
     fun onSessionEnded(send: suspend (Message) -> Unit) = post {
@@ -349,7 +362,7 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
 
     private suspend fun sendNow(key: String, silent: Boolean = false) {
         val notification = current[key] ?: return
-        lastSent[key] = System.currentTimeMillis()
+        lastSent[key] = SystemClock.elapsedRealtime()
         // Quiet while the phone is in use (D46): its user sees the notification there
         val quiet = silent || phoneInUse()
         if (trySend(NotificationPosted(notification, quiet))) {
@@ -366,7 +379,7 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
      * state winning (a download's progress): Android on the watch drops updates that come too fast.
      */
     private suspend fun sendPaced(key: String) {
-        val wait = UPDATE_INTERVAL_MS - (System.currentTimeMillis() - (lastSent[key] ?: 0))
+        val wait = lastSent[key]?.let { UPDATE_INTERVAL_MS - (SystemClock.elapsedRealtime() - it) } ?: 0
         if (wait <= 0) {
             sendNow(key)
         } else if (delayed[key]?.isActive != true) {
@@ -441,7 +454,8 @@ class NotificationRelay(private val context: Context, private val choices: AppCh
         val messages = style?.messages.orEmpty().takeLast(NotificationLimits.MESSAGES)
         val before = pictured[sbn.key]
         val made = before?.takeIf { known -> known.postTime == sbn.postTime && (listOfNotNull(known.picture, known.avatar) + known.messages.values).all { it in blobs } }
-            ?: Pictured(
+            // Nobody to take them: none are made (review: every one was, with the watch switched off too)
+            ?: if (send == null) Pictured(sbn.postTime, picture = null, avatar = null, messages = emptyMap()) else Pictured(
                 sbn.postTime,
                 picture = if (style == null) pictures.picture(n) else null,
                 // One avatar a notification (D77): in a group no one sender stands for it

@@ -41,6 +41,7 @@ import sh.hnet.secondos.ui.add.PairingRequirements
 import sh.hnet.secondos.ui.add.ConnectScreen
 import sh.hnet.secondos.ui.add.ScannerScreen
 import sh.hnet.secondos.ui.add.WelcomeScreen
+import sh.hnet.secondos.ui.add.canScan
 import sh.hnet.secondos.ui.components.launchSnackbar
 import sh.hnet.secondos.ui.faces.FaceEditScreen
 import sh.hnet.secondos.ui.faces.FacesScreen
@@ -168,7 +169,7 @@ fun SecondOSApp(startWithWatch: Boolean) {
                             onOpenHealth = { open(Screen.Health) },
                             onOpenWatchSettings = { open(Screen.WatchSettings) },
                             onForgotten = { message -> reset(Screen.Welcome); scope.launchSnackbar(snackbars, message) },
-                            onAddAgain = { reset(Screen.Welcome); open(Screen.Scan) },
+                            onAddAgain = { reset(Screen.Welcome); open(if (canScan(app)) Screen.Scan else Screen.Code) },
                         )
                     }
                     entry<Screen.Settings> {

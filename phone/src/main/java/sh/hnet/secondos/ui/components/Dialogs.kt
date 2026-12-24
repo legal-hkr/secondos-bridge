@@ -103,7 +103,8 @@ fun DestructiveButton(text: String, @DrawableRes icon: Int, onClick: () -> Unit,
 
 /**
  * One choice among [options]: radio rows under an optional
- * [description], Cancel and [confirmLabel]; the choice is kept across rotation.
+ * [description], Cancel and [confirmLabel]; the choice is kept across rotation. A choice that has left [options] while
+ * the dialog was open can't be confirmed any more: the dialog just closes.
  */
 @Composable
 fun <T> SingleChoiceDialog(
@@ -141,7 +142,7 @@ fun <T> SingleChoiceDialog(
             }
         },
         dismissButton = { DialogDismissButton(onClick = onDismiss) { Text(stringResource(R.string.button_cancel)) } },
-        confirmButton = { DialogConfirmButton(onClick = { onConfirm(options[chosen]) }) { Text(confirmLabel) } },
+        confirmButton = { DialogConfirmButton(onClick = { if (chosen in options.indices) onConfirm(options[chosen]) else onDismiss() }) { Text(confirmLabel) } },
     )
 }
 

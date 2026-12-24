@@ -177,9 +177,10 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
 
     /** [silent]: not news (the set sent again, or an older one that has room now): shown without alerting. */
     @Synchronized
-    fun onPosted(notification: PhoneNotification, silent: Boolean) {
+    fun onPosted(posted: PhoneNotification, silent: Boolean) {
         // Only from the session that is up: a phone being forgotten may still be talking (review)
-        if (send == null || !store.notificationsFromPhone) return
+        if (send == null || !store.notificationsFromPhone || posted.key.length > NotificationLimits.KEY) return
+        val notification = limited(posted)
         val known = shown[notification.key]
         if (known == null && shown.size >= NotificationLimits.SHOWN) {
             // Full: the oldest gives way, unless the newcomer is older still
@@ -196,6 +197,25 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
         }
         post(notification, silent)
     }
+
+    /** [n] within the limits the phone keeps to: a frame has room for far more, and every picture a shown notification names stays on the watch (review). */
+    private fun limited(n: PhoneNotification) = n.copy(
+        appName = n.appName.take(NotificationLimits.NAME),
+        title = n.title?.take(NotificationLimits.TITLE),
+        text = n.text?.take(NotificationLimits.TEXT),
+        bigText = n.bigText?.take(NotificationLimits.BIG_TEXT),
+        category = n.category?.take(NotificationLimits.NAME),
+        group = n.group?.take(NotificationLimits.NAME),
+        sortKey = n.sortKey?.take(NotificationLimits.NAME),
+        publicTitle = n.publicTitle?.take(NotificationLimits.TITLE),
+        publicText = n.publicText?.take(NotificationLimits.TEXT),
+        conversationTitle = n.conversationTitle?.take(NotificationLimits.TITLE),
+        subText = n.subText?.take(NotificationLimits.TITLE),
+        messages = n.messages.takeLast(NotificationLimits.MESSAGES).map { it.copy(sender = it.sender?.take(NotificationLimits.NAME), text = it.text.take(NotificationLimits.MESSAGE_TEXT)) },
+        actions = n.actions.take(NotificationLimits.ACTIONS).map { action ->
+            action.copy(title = action.title.take(NotificationLimits.ACTION_TITLE), choices = action.choices.take(NotificationLimits.CHOICES).map { it.take(NotificationLimits.CHOICE) })
+        },
+    )
 
     @Synchronized
     fun onRemoved(key: String) {
@@ -345,14 +365,14 @@ class PhoneNotifications(private val context: Context, private val store: PhoneS
             // the first time too (`NotificationManagerService.shouldMuteNotificationLocked`); and its changes none either
             builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY).setOnlyAlertOnce(true)
         }
-        n.actions.take(NotificationLimits.ACTIONS).forEach { action ->
+        n.actions.forEach { action ->
             // No icon: the launcher shows an action by its words
             val built = Notification.Action.Builder(null, action.title, actionIntent(n.key, action))
             if (action.reply) {
                 built.addRemoteInput(
                     RemoteInput.Builder(KEY_REPLY)
                         .setLabel(action.title)
-                        .setChoices(action.choices.take(NotificationLimits.CHOICES).map { it.take(NotificationLimits.CHOICE) }.toTypedArray())
+                        .setChoices(action.choices.toTypedArray())
                         .setAllowFreeFormInput(action.freeForm)
                         .build(),
                 )

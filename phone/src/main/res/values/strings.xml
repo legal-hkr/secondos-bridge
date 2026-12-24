@@ -185,6 +185,8 @@
     <string name="title_restore_confirm">Restore this backup?</string>
     <string name="msg_restore_from"><![CDATA[<b>%1$s</b> – made on %2$s with version %3$s.]]></string>
     <string name="msg_restore_summary">Your current chosen apps and quick replies will be replaced. The watch and its settings will stay as they are.</string>
+    <string name="msg_restore_health_on">Saving health data to Health Connect will be turned on.</string>
+    <string name="msg_restore_health_off">Saving health data to Health Connect will be turned off.</string>
     <string name="msg_backup_saved"><![CDATA[Backup saved as <b>%s</b>]]></string>
     <string name="msg_restored">Settings restored</string>
     <string name="error_backup_not_ours"><![CDATA[<b>%s</b> isn’t a SecondOS backup.]]></string>

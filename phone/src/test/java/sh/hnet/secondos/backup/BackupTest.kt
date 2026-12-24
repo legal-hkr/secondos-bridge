@@ -55,8 +55,8 @@ class BackupTest {
     }
 
     @Test fun onlyPackageNamesAreTakenAsApps() {
-        val file = backup.copy(appsOff = listOf(" a.b ", "a.b", "", "no dots", "x.y_z9", "1.bad", "a".repeat(300) + ".b"))
-        assertEquals(setOf("a.b", "x.y_z9"), Backup.appsOff(file))
+        val file = backup.copy(appsOff = listOf(" a.b ", "a.b", "", "not a name", "android", "x.y_z9", "1.bad", "a".repeat(300) + ".b"))
+        assertEquals(setOf("a.b", "android", "x.y_z9"), Backup.appsOff(file))
     }
 
     // ---- The watch's settings ----

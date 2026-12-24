@@ -102,12 +102,12 @@ object Backup {
 
     /**
      * The apps switched off as a restore takes them: package names only (letters, digits, dots and underscores, as
-     * Android allows), each once, and no more than a phone could hold – a file is whatever someone put in it.
+     * Android allows; one word too, for the system's own is "android"), each once, and no more than a phone could hold – a file is whatever someone put in it.
      */
     fun appsOff(backup: BackupFile): Set<String> =
         backup.appsOff.asSequence().map { it.trim() }.filter { it.length <= MAX_PACKAGE_NAME && PACKAGE_NAME.matches(it) }.take(MAX_APPS).toSet()
 
-    private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*")
     private const val MAX_PACKAGE_NAME = 255
     private const val MAX_APPS = 5000
 }

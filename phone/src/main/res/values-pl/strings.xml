@@ -187,6 +187,8 @@
     <string name="title_restore_confirm">Przywrócić tę kopię?</string>
     <string name="msg_restore_from"><![CDATA[<b>%1$s</b> – kopia z %2$s, wersja %3$s.]]></string>
     <string name="msg_restore_summary">Obecnie wybrane aplikacje i szybkie odpowiedzi zostaną zastąpione. Zegarek i jego ustawienia pozostaną bez zmian.</string>
+    <string name="msg_restore_health_on">Zapisywanie danych o zdrowiu w Health Connect zostanie włączone.</string>
+    <string name="msg_restore_health_off">Zapisywanie danych o zdrowiu w Health Connect zostanie wyłączone.</string>
     <string name="msg_backup_saved"><![CDATA[Zapisano kopię jako <b>%s</b>]]></string>
     <string name="msg_restored">Przywrócono ustawienia</string>
     <string name="error_backup_not_ours"><![CDATA[Plik <b>%s</b> nie jest kopią zapasową tej aplikacji.]]></string>

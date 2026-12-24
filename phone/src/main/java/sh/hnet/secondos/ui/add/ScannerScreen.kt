@@ -6,6 +6,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.compose.CameraXViewfinder
@@ -94,6 +95,8 @@ fun ScannerScreen(onBack: () -> Unit, onTypeCode: () -> Unit, onScanned: () -> U
     val app = context.applicationContext as SecondOSApplication
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     var refused by remember { mutableStateOf(false) }
+    var broken by remember { mutableStateOf(false) }
+    val scanning = granted && !broken
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
         refused = !ok
@@ -116,8 +119,8 @@ fun ScannerScreen(onBack: () -> Unit, onTypeCode: () -> Unit, onScanned: () -> U
     MaterialTheme(colorScheme = dynamicDarkColorScheme(context)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Box(Modifier.fillMaxSize()) {
-                if (granted) {
-                    CameraPreview(enabled = !found, onText = { text ->
+                if (scanning) {
+                    CameraPreview(enabled = !found, onBroken = { broken = true }, onText = { text ->
                         val payload = QrPayload.decode(text)
                         if (payload == null) {
                             scope.launchSnackbar(snackbars, notOurs)
@@ -134,12 +137,12 @@ fun ScannerScreen(onBack: () -> Unit, onTypeCode: () -> Unit, onScanned: () -> U
                 }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val top = maxHeight * 0.45f - FRAME_SIZE / 2
-                    if (granted) {
+                    if (scanning) {
                         ScannerFrame(closing.value, Modifier.align(Alignment.TopCenter).offset(y = top).size(FRAME_SIZE))
-                    } else if (refused) {
-                        CameraRefused(Modifier.align(Alignment.TopCenter).offset(y = top).width(FRAME_SIZE))
+                    } else if (refused || broken) {
+                        NoCamera(refused = !granted, Modifier.align(Alignment.TopCenter).offset(y = top).width(FRAME_SIZE))
                     }
-                    if (granted) {
+                    if (scanning) {
                         Box(
                             Modifier
                                 .align(Alignment.TopCenter)
@@ -176,16 +179,16 @@ fun ScannerScreen(onBack: () -> Unit, onTypeCode: () -> Unit, onScanned: () -> U
     }
 }
 
-/** The camera refused: the preview's place says so and offers the app's system page; typing the code stays. */
+/** No camera – [refused], or one that doesn't start: the preview's place says so, and offers the app's system page where that helps; typing the code stays. */
 @Composable
-private fun CameraRefused(modifier: Modifier) {
+private fun NoCamera(refused: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(88.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_no_photography), contentDescription = null, modifier = Modifier.size(44.dp))
         }
         Text(stringResource(R.string.label_no_camera_access), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
-        FilledTonalButton(
+        if (refused) FilledTonalButton(
             onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) },
             modifier = Modifier.padding(top = 16.dp),
         ) {
@@ -231,14 +234,15 @@ private fun ScannerFrame(closed: Float, modifier: Modifier) {
     }
 }
 
-/** The back camera's preview and a QR decoder on its frames (ZXing, on the phone; no Google ML Kit). */
+/** The back camera's preview and a QR decoder on its frames (ZXing, on the phone; no Google ML Kit). [onBroken]: the camera didn't start. */
 @Composable
-private fun CameraPreview(enabled: Boolean, onText: (String) -> Unit) {
+private fun CameraPreview(enabled: Boolean, onBroken: () -> Unit, onText: (String) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var request by remember { mutableStateOf<SurfaceRequest?>(null) }
     val current by androidx.compose.runtime.rememberUpdatedState(onText)
     val active by androidx.compose.runtime.rememberUpdatedState(enabled)
+    val broke by androidx.compose.runtime.rememberUpdatedState(onBroken)
     DisposableEffect(owner) {
         val executor = Executors.newSingleThreadExecutor()
         val reader = MultiFormatReader().apply { setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))) }
@@ -256,10 +260,19 @@ private fun CameraPreview(enabled: Boolean, onText: (String) -> Unit) {
         }
         var provider: ProcessCameraProvider? = null
         val future = ProcessCameraProvider.getInstance(context)
+        var left = false
         future.addListener({
-            provider = future.get().also { it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
+            if (left) return@addListener
+            try {
+                provider = future.get().also { it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
+            } catch (e: Exception) {
+                // CameraX says it with several: no such camera, one that another app won't let go of, a camera service that died
+                Log.w("Scanner", "The camera didn't start: ${e.javaClass.simpleName}")
+                broke()
+            }
         }, main)
         onDispose {
+            left = true
             provider?.unbind(preview, analysis)
             analysis.clearAnalyzer()
             executor.shutdown()

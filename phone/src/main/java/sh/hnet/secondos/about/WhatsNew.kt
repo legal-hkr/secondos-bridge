@@ -8,7 +8,7 @@ import sh.hnet.secondos.BuildConfig
 
 /**
  * This version's release notes, from the F-Droid changelogs written for the release (copied into the assets at build
- * time, see app/build.gradle.kts): in the phone's language where one was written, otherwise in English. Shown on the
+ * time, see phone/build.gradle.kts): in the phone's language where one was written, otherwise in English. Shown on the
  * What's new page (Settings › About); after an update, a one-time snackbar on the first main screen offers it. Kept in
  * their own preferences, so Restore defaults doesn't bring the snackbar or the New badge back.
  */

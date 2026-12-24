@@ -148,7 +148,7 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
             sessions[token] = followed
             // As it is now; from here on the callback brings the changes
             followed.metadata = controller.metadata
-            followed.coverHash = cover(followed.metadata)
+            followed.coverHash = coverFor(followed.metadata)
             followed.playback = controller.playbackState
             if (playing(followed.playback)) {
                 followed.playingSince = now
@@ -174,7 +174,7 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
 
     private fun metadataChanged(followed: Followed, metadata: MediaMetadata?) {
         followed.metadata = metadata
-        followed.coverHash = cover(metadata)
+        followed.coverHash = coverFor(metadata)
         update()
     }
 
@@ -195,7 +195,9 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
         this.send = if (wanted) send else null
         sent = null
         noneSince = 0
-        if (wanted) update()
+        if (!wanted) return@post
+        sessions.values.forEach { it.coverHash = coverFor(it.metadata) }
+        update()
     }
 
     fun onSessionEnded(send: suspend (Message) -> Unit) = post {
@@ -329,6 +331,9 @@ class MediaRelay(private val context: Context, private val icons: AppIcons, priv
             volumeMax = volumeMax,
         )
     }
+
+    /** Made only for a watch that takes it (review: every track of every player had one made, with the watch switched off too). */
+    private fun coverFor(metadata: MediaMetadata?): String? = if (send == null) null else cover(metadata)
 
     private fun cover(metadata: MediaMetadata?): String? =
         (metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART))?.let(::cover)

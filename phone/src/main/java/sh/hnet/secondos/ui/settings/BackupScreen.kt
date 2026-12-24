@@ -173,6 +173,7 @@ fun rememberRestoreAction(snackbars: SnackbarHostState, messageScope: CoroutineS
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(boldNamesResource(R.string.msg_restore_from, picked.fileName, backupDate(context, appBackup.createdAt.take(40)), appBackup.appVersion.take(32)))
                 Text(stringResource(R.string.msg_restore_summary))
+                HealthSavingChange(appBackup.settings.healthConnect ?: false)
             }
         }
     }

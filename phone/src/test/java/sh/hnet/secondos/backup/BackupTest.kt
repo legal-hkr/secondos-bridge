@@ -15,6 +15,8 @@ import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.OptionKeys
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.WatchFace
+import sh.hnet.secondos.protocol.wire.SetOption
+import sh.hnet.secondos.protocol.wire.OptionList
 
 class BackupTest {
     private val backup = BackupFile(
@@ -214,7 +216,7 @@ class BackupTest {
     @Test fun everyKeyOfTheLinkCanBeKept() {
         // What a backup writes it must read back: the keys' form is checked on both sides
         val keys = listOf(
-            OptionKeys.BUTTON_TOP, OptionKeys.BUTTON_BOTTOM, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW, OptionKeys.BRIGHTNESS_AUTO, OptionKeys.BRIGHTNESS, OptionKeys.TIMEOUT,
+            OptionKeys.TILES, OptionKeys.BUTTON_TOP, OptionKeys.BUTTON_BOTTOM, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW, OptionKeys.BRIGHTNESS_AUTO, OptionKeys.BRIGHTNESS, OptionKeys.TIMEOUT,
             OptionKeys.FONT_SIZE, OptionKeys.VIBRATION_NOTIFICATIONS, OptionKeys.VIBRATION_TOUCH, OptionKeys.BATTERY_SAVER_AUTO, OptionKeys.BATTERY_SAVER_OFF_CHARGED,
             OptionKeys.LOCATION, OptionKeys.LANGUAGE, OptionKeys.TIME_FORMAT, OptionKeys.WATCH_NAME, OptionKeys.FROM_PHONE_NOTIFICATIONS, OptionKeys.FROM_PHONE_MEDIA,
             OptionKeys.FROM_PHONE_TIME,
@@ -265,6 +267,33 @@ class BackupTest {
         assertEquals(listOf("button_top", "button_bottom"), plan.changes.map { it.key })
         // The watch didn't have the app: its button stays as it was, and is named as not restored
         assertEquals(listOf("button_top"), WatchBackup.missing(plan.wanted, listOf(OptionValue("button_top", stringValue = ""), OptionValue("button_bottom", stringValue = ""))))
+    }
+
+    @Test fun theTilesAreRestoredWithoutThoseTheWatchLacks() {
+        val current = listOf(OptionValue("tiles", listValue = OptionList(listOf("player", "a.b/.Day")), choicesHash = "ab"), OptionValue("wrist_raise", boolValue = true))
+        val kept = WatchBackup.snapshot(current)
+        assertEquals(WatchBackupOption("tiles", list = listOf("player", "a.b/.Day")), kept.first())
+        // In the file and back, none visible told from nothing said
+        val none = watch.copy(options = listOf(WatchBackupOption("tiles", list = emptyList())))
+        assertEquals(BackupCheck.Watch(none), Backup.check(Backup.encode(none)))
+        assertEquals(kept, (Backup.check(Backup.encode(watch.copy(options = kept))) as BackupCheck.Watch).backup.options)
+
+        val has = mapOf("tiles" to setOf("player", "a.b/.Day", "a.b/.Workout"))
+        val file = watch.copy(options = listOf(WatchBackupOption("tiles", list = listOf("a.b/.Workout", "gone/.Tile", "player", "a.b/.Workout"))))
+        assertEquals(listOf("tiles"), WatchBackup.lists(file, current).map { it.key })
+        val plan = WatchBackup.plan(file, current, has)
+        assertEquals(listOf(SetOption("tiles", listValue = OptionList(listOf("a.b/.Workout", "player")))), plan.changes)
+        assertEquals(emptyList<String>(), plan.left)
+        assertEquals(listOf("tiles"), WatchBackup.missing(plan.wanted, current))
+        assertEquals(emptyList<String>(), WatchBackup.missing(plan.wanted, listOf(OptionValue("tiles", listValue = OptionList(listOf("a.b/.Workout", "player"))))))
+        // All of them hidden is a value as any other, and as the watch has it nothing is sent
+        assertEquals(listOf(SetOption("tiles", listValue = OptionList())), WatchBackup.plan(none, current, has).changes)
+        assertEquals(emptyList<SetOption>(), WatchBackup.plan(watch.copy(options = kept), current, has).changes)
+        // The watch didn't say which it has, has no tiles, or the file has something else there: left
+        assertEquals(listOf("tiles"), WatchBackup.plan(file, current).left)
+        assertEquals(listOf("tiles"), WatchBackup.plan(file, current.drop(1), has).left)
+        assertEquals(listOf("tiles"), WatchBackup.plan(watch.copy(options = listOf(WatchBackupOption("tiles", string = "player"))), current, has).left)
+        assertEquals(emptyList<OptionValue>(), WatchBackup.lists(watch, current))
     }
 
     private val watchFaces = FacesState(listOf(WatchFace("a", "A"), WatchFace("b", "B", visible = false), WatchFace("own", "SecondOS", system = true)), current = "a")

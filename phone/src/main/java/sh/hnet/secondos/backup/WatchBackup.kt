@@ -7,6 +7,7 @@ import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.KeptStyle
 import sh.hnet.secondos.protocol.wire.KeptValue
 import sh.hnet.secondos.protocol.wire.OptionKeys
+import sh.hnet.secondos.protocol.wire.OptionList
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.SetOption
 
@@ -45,9 +46,9 @@ data class WatchBackupFile(
     }
 }
 
-/** One option: its key (the phone link's `OptionKeys`) and the one value it has. */
+/** One option: its key (the phone link's `OptionKeys`) and the one value it has; [list]: several texts in their order (the visible tiles). */
 @Serializable
-data class WatchBackupOption(val key: String, val bool: Boolean? = null, val number: Long? = null, val string: String? = null)
+data class WatchBackupOption(val key: String, val bool: Boolean? = null, val number: Long? = null, val string: String? = null, val list: List<String>? = null)
 
 /**
  * The watch's faces as a backup keeps them: which is on the watch and which its own picker shows, by the watch's own
@@ -134,8 +135,8 @@ object WatchBackup {
 
     /** The options as a backup keeps them: what the watch has, lets the phone change, and has a value for. */
     fun snapshot(options: List<OptionValue>): List<WatchBackupOption> = options
-        .filter { kept(it.key) && it.available && it.writable && (it.boolValue != null || it.numberValue != null || it.stringValue != null) }
-        .map { WatchBackupOption(it.key, it.boolValue, it.numberValue, it.stringValue) }
+        .filter { kept(it.key) && it.available && it.writable && (it.boolValue != null || it.numberValue != null || it.stringValue != null || it.listValue != null) }
+        .map { WatchBackupOption(it.key, it.boolValue, it.numberValue, it.stringValue, it.listValue?.values) }
 
     /**
      * What restoring [backup] to a watch that reports [current] takes. A file is whatever someone put in it: keys a
@@ -145,8 +146,11 @@ object WatchBackup {
      * mode the watch will be in, and with the mode changing it is sent whatever the watch's is now. A level beside
      * automatic brightness (older backups kept a correction there, which watches no longer have) is no part of the
      * backup; one whose mode the backup doesn't say, or the watch doesn't take, isn't restored.
+     *
+     * @param offered What an option of several texts takes, by its key (the tiles the watch has, [lists]): what of the
+     *   backup's isn't there is passed over. One the watch didn't say it for isn't restored
      */
-    fun plan(backup: WatchBackupFile, current: List<OptionValue>): WatchRestorePlan {
+    fun plan(backup: WatchBackupFile, current: List<OptionValue>, offered: Map<String, Set<String>> = emptyMap()): WatchRestorePlan {
         val wanted = ArrayList<WatchBackupOption>()
         val changes = ArrayList<SetOption>()
         val left = ArrayList<String>()
@@ -164,31 +168,41 @@ object WatchBackup {
             if (level && mode == true) continue
             val now = current.firstOrNull { it.key == option.key }
             val taken = now != null && now.available && (now.writable || (level && mode == false))
-            var value = if (now == null || !taken) null else value(option, now)
+            var value = if (now == null || !taken) null else value(option, now, offered[option.key])
             if (level && mode == null) value = null
             if (now == null || value == null) {
                 left += option.key
                 continue
             }
             wanted += value
-            val same = value.bool == now.boolValue && value.number == now.numberValue && value.string == now.stringValue
+            val same = value.hadBy(now)
             if (option.key == OptionKeys.BRIGHTNESS_AUTO) {
                 mode = value.bool
                 modeChanges = !same
             }
-            if (!same || (level && modeChanges)) changes += SetOption(value.key, value.bool, value.string, value.number)
+            if (!same || (level && modeChanges)) changes += SetOption(value.key, value.bool, value.string, value.number, value.list?.let(::OptionList))
         }
         return WatchRestorePlan(wanted, changes, left)
     }
 
+    /** The options of [current] that take several texts [backup] has: what they take isn't in them, it is a list the watch sends when asked ([OptionValue.choicesHash]). */
+    fun lists(backup: WatchBackupFile, current: List<OptionValue>): List<OptionValue> {
+        val keys = backup.options.filter { it.list != null }.map { it.key }
+        return current.filter { it.listValue != null && it.key in keys }
+    }
+
+    /** Whether the watch has the option as asked. */
+    private fun WatchBackupOption.hadBy(now: OptionValue): Boolean = bool == now.boolValue && number == now.numberValue && string == now.stringValue && list == now.listValue?.values
+
     /**
      * [option]'s value as the watch takes it: of the kind [now] has, among those it offers – or the one it has now,
-     * which it may have been given elsewhere; null for one it doesn't take.
+     * which it may have been given elsewhere; null for one it doesn't take. Of several texts those in [offered].
      */
-    private fun value(option: WatchBackupOption, now: OptionValue): WatchBackupOption? = when {
+    private fun value(option: WatchBackupOption, now: OptionValue, offered: Set<String>?): WatchBackupOption? = when {
         now.boolValue != null -> option.bool?.let { WatchBackupOption(option.key, bool = it) }
         now.numberValue != null -> option.number?.takeIf { now.numberChoices.isEmpty() || it in now.numberChoices || it == now.numberValue }?.let { WatchBackupOption(option.key, number = it) }
         now.stringValue != null -> option.string?.takeIf { text(option.key, it) && (now.stringChoices.isEmpty() || it in now.stringChoices || it == now.stringValue) }?.let { WatchBackupOption(option.key, string = it) }
+        now.listValue != null -> option.list?.let { list -> offered?.let { WatchBackupOption(option.key, list = list.filter { one -> one in it }.distinct()) } }
         else -> null
     }
 
@@ -206,7 +220,7 @@ object WatchBackup {
     /** Those of [wanted] the watch doesn't have as asked, by key: what it didn't take. */
     fun missing(wanted: List<WatchBackupOption>, current: List<OptionValue>): List<String> = wanted.filter { want ->
         val now = current.firstOrNull { it.key == want.key }
-        now == null || want.bool != now.boolValue || want.number != now.numberValue || want.string != now.stringValue
+        now == null || !want.hadBy(now)
     }.map { it.key }
 
     /**

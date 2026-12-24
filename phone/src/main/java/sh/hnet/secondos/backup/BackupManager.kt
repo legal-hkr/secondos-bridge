@@ -38,6 +38,8 @@ import sh.hnet.secondos.notifications.QuickReplyStore
 import sh.hnet.secondos.protocol.wire.FacesState
 import sh.hnet.secondos.protocol.wire.KeptStyle
 import sh.hnet.secondos.protocol.wire.KeptStyleSet
+import sh.hnet.secondos.protocol.wire.OptionValue
+import sh.hnet.secondos.protocol.wire.OptionChoices
 import java.io.IOException
 import java.time.Instant
 
@@ -135,10 +137,21 @@ class BackupManager(private val context: Context, private val choices: AppChoice
         val (state, heard) = combine(link.state, link.keptStyles) { state, kept -> state to kept }.first { (state, kept) -> state != LinkState.Connected || (kept != null && until(kept)) }
         if (state != LinkState.Connected) return@withTimeoutOrNull null
         val hash = heard?.hash ?: return@withTimeoutOrNull null
-        link.blobs.want(hash)
-        val bytes = link.blobs.arrivals.mapNotNull { link.blobs.get(hash) }.first()
-        KeptStyleSet.decode(bytes)?.checked()?.styles
+        KeptStyleSet.decode(blob(hash))?.checked()?.styles
     }
+
+    /** What the watch has under [hash], asked of it unless it is here; waits for as long as it takes to come. */
+    private suspend fun blob(hash: String): ByteArray {
+        link.blobs.want(hash)
+        return link.blobs.arrivals.mapNotNull { link.blobs.get(hash) }.first()
+    }
+
+    /** What the watch's options of several texts take ([WatchBackup.lists]), by their keys: without one it didn't say in time. */
+    private suspend fun offered(options: List<OptionValue>): Map<String, Set<String>> = options.mapNotNull { option ->
+        val hash = option.choicesHash ?: return@mapNotNull null
+        val choices = withTimeoutOrNull(READY_WAIT_MS) { OptionChoices.decode(blob(hash)) } ?: return@mapNotNull null
+        option.key to choices.choices.map { it.value }.toSet()
+    }.toMap()
 
     /**
      * The watch's settings to a file (LOGIKA-5, D84–D85), as the connected watch reports them now. Without the watch
@@ -213,7 +226,8 @@ class BackupManager(private val context: Context, private val choices: AppChoice
 
     private suspend fun restoreNow(backup: WatchBackupFile): WatchRestored {
         if (!watchReady()) return WatchRestored.NotConnected
-        val plan = WatchBackup.plan(backup, link.options.value)
+        val options = link.options.value
+        val plan = WatchBackup.plan(backup, options, offered(WatchBackup.lists(backup, options)))
         val facesBefore = facesNow()
         val faces = WatchBackup.facesPlan(backup.faces, facesBefore)
         // The styles the watch keeps now, asked for only when the backup has any to say

@@ -263,7 +263,7 @@
     <string name="label_restoring_watch">Restoring…</string>
     <string name="msg_watch_nothing_to_restore">The backup holds no watch settings.</string>
     <string name="error_watch_restore_lost">The connection to the watch was lost. Some settings may not have been restored.</string>
-    <string name="msg_watch_backup_intro">The backup holds the watch settings you change in this app, the current face, the faces shown in the picker and their settings. It doesn’t include the PIN, Wi-Fi networks or paired devices. Faces and apps the watch doesn’t have are skipped during a restore.</string>
+    <string name="msg_watch_backup_intro">The backup holds the watch settings you change in this app, the current face, the faces shown in the picker and their settings, and the visible tiles in their order. It doesn’t include the PIN, Wi-Fi networks or paired devices. Faces, tiles and apps the watch doesn’t have are skipped during a restore.</string>
     <string name="error_watch_backup_in_app"><![CDATA[<b>%s</b> is a backup of a watch’s settings. Restore it in Watch › Settings › Backup and restore.]]></string>
     <string name="error_app_backup_in_watch"><![CDATA[<b>%s</b> is a backup of the app’s settings. Restore it in Settings › Backup and restore.]]></string>
     <string name="msg_restore_watch_other"><![CDATA[This backup is of another watch: <b>%s</b>.]]></string>

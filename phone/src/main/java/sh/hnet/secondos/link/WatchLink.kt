@@ -205,8 +205,8 @@ class WatchLink(
      */
     val facesSpoken: StateFlow<Boolean?> = _facesSpoken.asStateFlow()
 
-    /** A choice among the faces and the session it was made in: it isn't for another one. */
-    private class FaceRequest(val session: Session, val message: Message)
+    /** A change or a question for the watch and the session it was made in: it isn't for another one. */
+    private class Request(val session: Session, val message: Message)
 
     private val _facesEdited = MutableStateFlow(false)
 
@@ -224,8 +224,8 @@ class WatchLink(
     val keptStyles: StateFlow<WatchKeptStyles?> = _keptStyles.asStateFlow()
     private val keptTokens = AtomicInteger()
 
-    /** The choices among the faces, leaving in the order they were made: one after another, they must not pass each other (review). */
-    private val facesOut = Channel<FaceRequest>(Channel.UNLIMITED)
+    /** The changed options and the choices among the faces, leaving in the order they were made: one after another, they must not pass each other (review). */
+    private val requests = Channel<Request>(Channel.UNLIMITED)
 
     /** The watch's faces as it last reported them; null until it has, in this run of the app. Their pictures come through [blobs]. */
     val faces: StateFlow<WatchFaces?> = _faces.asStateFlow()
@@ -328,7 +328,7 @@ class WatchLink(
         }, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch { store.watch.collect { wake() } }
         scope.launch {
-            for (request in facesOut) {
+            for (request in requests) {
                 // Made in a session that is gone: the next one starts with what the watch says, not with an old choice
                 if (session !== request.session) continue
                 try {
@@ -336,9 +336,9 @@ class WatchLink(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // The link is going, or the session closed meanwhile: the faces show the watch's last word again
-                    // with its next. Whatever it is must not end the sending for good (review)
-                    Log.i(TAG, "Faces: not sent: ${e.javaClass.simpleName}")
+                    // The link is going, or the session closed meanwhile: the option or the faces show the watch's last
+                    // word again with its next. Whatever it is must not end the sending for good (review)
+                    Log.i(TAG, "Not sent: ${e.javaClass.simpleName}")
                 }
             }
         }
@@ -755,16 +755,7 @@ class WatchLink(
     /** Sends a changed option; the watch answers with its new state (SPEC §4.12.2). */
     fun setOption(key: String, boolValue: Boolean? = null, stringValue: String? = null, numberValue: Long? = null) {
         val current = session ?: return
-        scope.launch {
-            try {
-                current.send(SetOption(key, boolValue, stringValue, numberValue))
-            } catch (e: IOException) {
-                // The link is going: the switch shows the watch's last value again with the next report
-                Log.i(TAG, "Option not sent: ${e.javaClass.simpleName}")
-            } catch (_: CryptoFailure) {
-                // The session closed meanwhile
-            }
-        }
+        requests.trySend(Request(current, SetOption(key, boolValue, stringValue, numberValue)))
     }
 
     /**
@@ -780,7 +771,7 @@ class WatchLink(
     private fun sendFaces(message: Message): Int? {
         val current = session ?: return null
         val number = current.facesAsked.incrementAndGet()
-        facesOut.trySend(FaceRequest(current, message))
+        requests.trySend(Request(current, message))
         return number
     }
 
@@ -789,7 +780,7 @@ class WatchLink(
         val current = session ?: return
         // What is known of a face's settings is from an earlier asking: the answer to this one is the word to go by (review)
         _faceStyle.update { it?.copy(fresh = false) }
-        facesOut.trySend(FaceRequest(current, FaceStyleRequest(id)))
+        requests.trySend(Request(current, FaceStyleRequest(id)))
     }
 
     /**
@@ -799,7 +790,7 @@ class WatchLink(
     fun setFaceStyle(id: String, values: List<StyleValue>): Int? {
         val current = session ?: return null
         val number = current.stylesAsked.incrementAndGet()
-        facesOut.trySend(FaceRequest(current, SetFaceStyle(id, values)))
+        requests.trySend(Request(current, SetFaceStyle(id, values)))
         return number
     }
 
@@ -810,7 +801,7 @@ class WatchLink(
     fun askKeptStyles(): Int? {
         val current = session ?: return null
         val token = keptTokens.incrementAndGet()
-        facesOut.trySend(FaceRequest(current, KeptStylesRequest(token)))
+        requests.trySend(Request(current, KeptStylesRequest(token)))
         return token
     }
 
@@ -822,7 +813,7 @@ class WatchLink(
     fun setKeptStyle(id: String, values: List<KeptValue>): Int? {
         val current = session ?: return null
         val number = current.keptAsked.incrementAndGet()
-        facesOut.trySend(FaceRequest(current, SetKeptStyle(id, values)))
+        requests.trySend(Request(current, SetKeptStyle(id, values)))
         return number
     }
 
@@ -830,7 +821,7 @@ class WatchLink(
     fun previewFace(id: String, values: List<StyleValue>): Int? {
         val current = session ?: return null
         val token = previewTokens.incrementAndGet()
-        facesOut.trySend(FaceRequest(current, FacePreviewRequest(id, values, token)))
+        requests.trySend(Request(current, FacePreviewRequest(id, values, token)))
         return token
     }
 

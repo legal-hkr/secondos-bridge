@@ -144,7 +144,7 @@ fun QuickRepliesScreen(onBack: () -> Unit, snackbars: SnackbarHostState, message
                 item(key = KEY_EMPTY) { EmptyState(R.drawable.ic_quickreply, stringResource(R.string.label_no_replies), Modifier.padding(top = 48.dp)) }
             }
             itemsIndexed(rows, key = { _, reply -> reply }) { position, reply ->
-                val dragged = reorder.draggedKey == reply
+                val dragged = reorder.isLifted(reply)
                 val shapes = groupShapes(position, rows.size)
                 val moves = moveActions(position, rows.size) { to ->
                     messageScope.launch { store.update { current -> current.toMutableList().apply { val from = indexOf(reply); if (from >= 0) add(to.coerceIn(0, size - 1), removeAt(from)) } } }

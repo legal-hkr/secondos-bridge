@@ -55,7 +55,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -131,6 +134,8 @@ fun LazySettingsPage(
     state: LazyListState,
     /** Stays under the top bar while the content scrolls, as [SettingsPage]'s. */
     pinned: (@Composable () -> Unit)? = null,
+    /** Drawn behind the list's rows (clipped to the list), e.g. a canvas under them. */
+    listBackground: (DrawScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -143,13 +148,18 @@ fun LazySettingsPage(
         pinned?.invoke()
         LazyColumn(
             state = state,
-            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (listBackground != null) Modifier.clipToBounds().drawBehind(listBackground) else Modifier)
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            contentPadding = PaddingValues(start = SETTINGS_PAGE_PADDING, end = SETTINGS_PAGE_PADDING, top = 8.dp, bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
             content = content,
         )
     }
 }
 
+/** A settings page's side padding. */
+val SETTINGS_PAGE_PADDING = 16.dp
 val SETTINGS_GROUP_GAP = 16.dp
 val SETTINGS_ROW_GAP = 2.dp
 
@@ -250,13 +260,24 @@ fun settingsRowColors(): ListItemColors {
  */
 @Composable
 fun RowIcon(@DrawableRes icon: Int, error: Boolean = false) {
-    val container = if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
-    val content = if (error) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
+    RowIconCircle(error) {
+        Icon(painterResource(icon), contentDescription = null, tint = if (error) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer)
+    }
+}
+
+/** The circle of [RowIcon], for content other than one of the app's icons (a tile's, from the watch); [muted] for something switched off (a hidden tile). */
+@Composable
+fun RowIconCircle(error: Boolean = false, muted: Boolean = false, content: @Composable () -> Unit) {
+    val color = when {
+        error -> MaterialTheme.colorScheme.errorContainer
+        muted -> MaterialTheme.colorScheme.surfaceContainerHighest
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
     Box(
-        Modifier.size(40.dp).clip(CircleShape).background(container),
+        Modifier.size(40.dp).clip(CircleShape).background(color),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), contentDescription = null, tint = content)
+        content()
     }
 }
 

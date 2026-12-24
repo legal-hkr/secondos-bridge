@@ -267,6 +267,15 @@
     <string name="error_app_backup_in_watch"><![CDATA[Plik <b>%s</b> to kopia ustawień aplikacji. Przywróć ją w Ustawieniach › Kopia zapasowa.]]></string>
     <string name="msg_restore_watch_other"><![CDATA[To kopia innego zegarka: <b>%s</b>.]]></string>
     <string name="msg_restore_watch_other_unnamed">To kopia innego zegarka.</string>
+    <!-- The tiles beside the watch face (tiles SPEC §6) -->
+    <string name="title_tiles">Kafelki</string>
+    <string name="label_visible_count">Widoczne: %d</string>
+    <string name="header_order">Kolejność</string>
+    <string name="header_tiles_hidden">Ukryte</string>
+    <string name="msg_no_hidden_tiles">Brak ukrytych kafelków</string>
+    <string name="msg_no_visible_tiles">Brak widocznych kafelków</string>
+    <string name="label_hide_tile">Ukryj</string>
+    <string name="label_show_tile">Pokaż</string>
     <string name="watch_button_top">Górny przycisk</string>
     <string name="watch_button_bottom">Dolny przycisk</string>
     <string name="value_none">Brak</string>

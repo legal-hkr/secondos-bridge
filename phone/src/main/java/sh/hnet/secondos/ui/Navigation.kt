@@ -34,6 +34,9 @@ sealed interface Screen : NavKey {
 
     /** Choosing one of an option's many choices (a button's app), by the option's key. */
     @Serializable data class WatchChoice(val key: String) : Screen
+
+    /** The tiles beside the watch face: which, and in what order (tiles SPEC §6.2). */
+    @Serializable data object WatchTiles : Screen
     @Serializable data object Language : Screen
     @Serializable data object Backup : Screen
     @Serializable data object Reset : Screen

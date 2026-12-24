@@ -61,6 +61,7 @@ import sh.hnet.secondos.ui.watch.WatchChoiceScreen
 import sh.hnet.secondos.ui.watch.WatchSettingsPageScreen
 import sh.hnet.secondos.ui.watch.WatchScreen
 import sh.hnet.secondos.ui.watch.WatchSettingsScreen
+import sh.hnet.secondos.ui.watch.WatchTilesScreen
 
 /**
  * One back stack (SPEC §3): without a watch the first run, with one the watch's page as home. Shared axis X
@@ -189,9 +190,10 @@ fun SecondOSApp(startWithWatch: Boolean) {
                     // Back only from this page: it also leaves by itself, when its face is gone or no longer the one on the watch
                     entry<Screen.FaceEdit> { key -> FaceEditScreen(key.id, onBack = { if (stack.lastOrNull() == key) back() }, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.WatchSettings> { WatchSettingsScreen(onBack = back, onOpen = { open(Screen.WatchSettingsPage(it)) }) }
-                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, onOpenChoice = { open(Screen.WatchChoice(it)) }, snackbars = snackbars, messageScope = scope) }
+                    entry<Screen.WatchSettingsPage> { key -> WatchSettingsPageScreen(key.page, onBack = back, onOpenChoice = { open(Screen.WatchChoice(it)) }, onOpenTiles = { open(Screen.WatchTiles) }, snackbars = snackbars, messageScope = scope) }
                     // Back only from this page: a second tap while it leaves must not take the page under it away too (review)
                     entry<Screen.WatchChoice> { key -> WatchChoiceScreen(key.key, onBack = { if (stack.lastOrNull() == key) back() }) }
+                    entry<Screen.WatchTiles> { WatchTilesScreen(onBack = back) }
                     entry<Screen.Language> { LanguageScreen(onBack = back) }
                     entry<Screen.Backup> { BackupScreen(onBack = back, snackbars = snackbars, messageScope = scope) }
                     entry<Screen.Reset> { ResetScreen(onBack = back) }

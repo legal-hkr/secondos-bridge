@@ -91,6 +91,7 @@ import sh.hnet.secondos.protocol.wire.RunAction
 import sh.hnet.secondos.protocol.wire.Message
 import sh.hnet.secondos.protocol.wire.Negotiation
 import sh.hnet.secondos.protocol.wire.OptionKeys
+import sh.hnet.secondos.protocol.wire.OptionList
 import sh.hnet.secondos.protocol.wire.OptionValue
 import sh.hnet.secondos.protocol.wire.OptionsState
 import sh.hnet.secondos.protocol.wire.Ping
@@ -753,9 +754,9 @@ class WatchLink(
     }
 
     /** Sends a changed option; the watch answers with its new state (SPEC §4.12.2). */
-    fun setOption(key: String, boolValue: Boolean? = null, stringValue: String? = null, numberValue: Long? = null) {
+    fun setOption(key: String, boolValue: Boolean? = null, stringValue: String? = null, numberValue: Long? = null, listValue: List<String>? = null) {
         val current = session ?: return
-        requests.trySend(Request(current, SetOption(key, boolValue, stringValue, numberValue)))
+        requests.trySend(Request(current, SetOption(key, boolValue, stringValue, numberValue, listValue?.let(::OptionList))))
     }
 
     /**

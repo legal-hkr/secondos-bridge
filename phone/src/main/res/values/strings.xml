@@ -268,6 +268,15 @@
     <string name="error_app_backup_in_watch"><![CDATA[<b>%s</b> is a backup of the app’s settings. Restore it in Settings › Backup and restore.]]></string>
     <string name="msg_restore_watch_other"><![CDATA[This backup is of another watch: <b>%s</b>.]]></string>
     <string name="msg_restore_watch_other_unnamed">This backup is of another watch.</string>
+    <!-- The tiles beside the watch face (tiles SPEC §6) -->
+    <string name="title_tiles">Tiles</string>
+    <string name="label_visible_count">Visible: %d</string>
+    <string name="header_order">Order</string>
+    <string name="header_tiles_hidden">Hidden</string>
+    <string name="msg_no_hidden_tiles">No hidden tiles</string>
+    <string name="msg_no_visible_tiles">No visible tiles</string>
+    <string name="label_hide_tile">Hide</string>
+    <string name="label_show_tile">Show</string>
     <string name="watch_button_top">Top button</string>
     <string name="watch_button_bottom">Bottom button</string>
     <string name="value_none">None</string>

@@ -5,6 +5,7 @@ import sh.hnet.secondos.ui.components.SETTINGS_ROW_GAP
 import sh.hnet.secondos.ui.components.LazySettingsPage
 import sh.hnet.secondos.protocol.wire.OptionChoices
 import sh.hnet.secondos.protocol.wire.OptionChoice
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
@@ -118,7 +119,7 @@ fun WatchSettingsScreen(onBack: () -> Unit, onOpen: (WatchPage) -> Unit) {
             page(WatchPage.BATTERY, R.drawable.ic_battery_full, R.string.watch_battery, OptionKeys.BATTERY_SAVER, OptionKeys.BATTERY_SAVER_AUTO, OptionKeys.BATTERY_SAVER_OFF_CHARGED)
             // One switch: in the list itself, as the watch's airplane mode is in its own
             switch(options, OptionKeys.LOCATION, R.drawable.ic_location_on, R.string.watch_location)
-            page(WatchPage.HOME, R.drawable.ic_watch, R.string.watch_home, OptionKeys.BUTTON_TOP, OptionKeys.BUTTON_BOTTOM, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW)
+            page(WatchPage.HOME, R.drawable.ic_watch, R.string.watch_home, OptionKeys.TILES, OptionKeys.BUTTON_TOP, OptionKeys.BUTTON_BOTTOM, OptionKeys.WRIST_RAISE, OptionKeys.TAP_TO_WAKE, OptionKeys.MEDIA_AUTO_SHOW)
             page(WatchPage.SYSTEM, R.drawable.ic_settings, R.string.header_system, OptionKeys.LANGUAGE, OptionKeys.TIME_FORMAT)
             page(WatchPage.ABOUT, R.drawable.ic_info, R.string.watch_about, OptionKeys.WATCH_NAME, OptionKeys.ABOUT_MODEL, OptionKeys.ABOUT_SECONDOS)
         }
@@ -130,7 +131,7 @@ fun WatchSettingsScreen(onBack: () -> Unit, onOpen: (WatchPage) -> Unit) {
 }
 
 @Composable
-fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (String) -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
+fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (String) -> Unit, onOpenTiles: () -> Unit, snackbars: SnackbarHostState, messageScope: CoroutineScope) {
     when (page) {
         WatchPage.PHONE -> WatchOptionsPage(stringResource(R.string.watch_phone), onBack) { options ->
             SettingsGroup {
@@ -190,7 +191,15 @@ fun WatchSettingsPageScreen(page: WatchPage, onBack: () -> Unit, onOpenChoice: (
             }
         }
         WatchPage.HOME -> WatchOptionsPage(stringResource(R.string.watch_home), onBack) { options ->
-            // The buttons first, as on the watch's own page
+            // A shape of its own: what opens is a page of the home's content, not one setting (tiles SPEC §6.1)
+            options[OptionKeys.TILES]?.listValue?.let { visible ->
+                SettingsGroup {
+                    row { shapes ->
+                        val count = visible.values.size
+                        SettingsNavigationRow(shapes, R.drawable.ic_view_carousel, stringResource(R.string.title_tiles), if (count == 0) stringResource(R.string.value_none) else stringResource(R.string.label_visible_count, count), onClick = onOpenTiles)
+                    }
+                }
+            }
             SettingsGroup {
                 appChoice(options, OptionKeys.BUTTON_TOP, R.string.watch_button_top, onOpenChoice)
                 appChoice(options, OptionKeys.BUTTON_BOTTOM, R.string.watch_button_bottom, onOpenChoice)
@@ -270,7 +279,7 @@ fun WatchChoiceScreen(key: String, onBack: () -> Unit) {
 
 /** A choice's name: the watch's; the phone's own for the choice of nothing, and the value itself for an app without a name. */
 @Composable
-private fun choiceName(choice: OptionChoice): String = when {
+internal fun choiceName(choice: OptionChoice): String = when {
     choice.value.isEmpty() -> stringResource(R.string.value_none)
     choice.label.isEmpty() -> choice.value
     else -> choice.label
@@ -413,12 +422,12 @@ internal fun watchBlob(hash: String?): ByteArray? {
  * value once (a row is known by it), names no longer than a row shows.
  */
 @Composable
-private fun watchChoices(option: OptionValue?): List<OptionChoice>? {
+internal fun watchChoices(option: OptionValue?): List<OptionChoice>? {
     val bytes = watchBlob(option?.choicesHash)
     val decoded = remember(bytes) {
         bytes?.let(OptionChoices::decode)?.choices?.asSequence()
             ?.filter { it.value.length <= MAX_CHOICE_TEXT }
-            ?.map { if (it.label.length > MAX_CHOICE_TEXT) it.copy(label = it.label.take(MAX_CHOICE_TEXT)) else it }
+            ?.map { if (it.label.length > MAX_CHOICE_TEXT || it.detail.length > MAX_CHOICE_TEXT) it.copy(label = it.label.take(MAX_CHOICE_TEXT), detail = it.detail.take(MAX_CHOICE_TEXT)) else it }
             ?.distinctBy { it.value }
             ?.take(MAX_CHOICES)
             ?.toList()
@@ -434,17 +443,23 @@ private const val MAX_CHOICE_TEXT = 200
 /** A picture of the watch's by its hash – an app's icon –, as the family's lists show an app's icon; [placeholder] (nothing) until it comes. */
 @Composable
 private fun WatchPicture(hash: String, placeholder: @Composable () -> Unit = {}) {
+    val image = watchImage(hash)
+    Box(Modifier.size(40.dp)) {
+        if (image != null) Image(image, contentDescription = null, modifier = Modifier.fillMaxSize()) else placeholder()
+    }
+}
+
+/** The picture the watch has under [hash]; null until it comes, or for one that isn't one. */
+@Composable
+internal fun watchImage(hash: String?): ImageBitmap? {
     val bytes = watchBlob(hash)
-    val image = remember(bytes) {
+    return remember(bytes) {
         bytes?.let { data ->
             // A picture as small as the watch sends them, or none: the bytes are whatever came
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
             if (bounds.outWidth in 1..MAX_PICTURE_PX && bounds.outHeight in 1..MAX_PICTURE_PX) BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap() else null
         }
-    }
-    Box(Modifier.size(40.dp)) {
-        if (image != null) Image(image, contentDescription = null, modifier = Modifier.fillMaxSize()) else placeholder()
     }
 }
 

@@ -1,8 +1,9 @@
 v0.1.0
 
 First version:
-- Adding a SecondOS watch with the code on its screen, scanned or typed
-- A connection encrypted with the phone’s and the watch’s own keys, restored on its own when the watch is near
-- Battery of the watch on the phone, and of the phone on the watch
-- Time and time zone for the watch from the phone
-- The watch’s display and system options, set from the phone
+- Pairing with a SecondOS watch by code, over a connection encrypted with the devices’ own keys
+- Phone notifications on the watch, with actions and replies
+- Do not disturb shared by both devices
+- Music controls on the watch
+- Watch faces, tiles and settings of the watch managed from the phone, with a backup
+- Steps, heart rate and workouts from the watch saved to Health Connect

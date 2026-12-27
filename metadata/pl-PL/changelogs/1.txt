@@ -1,8 +1,9 @@
 v0.1.0
 
 Pierwsza wersja:
-- Dodawanie zegarka z SecondOS kodem z jego ekranu, zeskanowanym albo wpisanym
-- Połączenie szyfrowane własnymi kluczami telefonu i zegarka, wznawiane samo, gdy zegarek jest w pobliżu
-- Stan baterii zegarka w telefonie i telefonu w zegarku
-- Czas i strefa czasowa zegarka z telefonu
-- Opcje wyświetlacza i systemu zegarka ustawiane z telefonu
+- Parowanie z zegarkiem SecondOS za pomocą kodu, przez połączenie szyfrowane kluczami obu urządzeń
+- Powiadomienia z telefonu na zegarku, z akcjami i odpowiedziami
+- Tryb „Nie przeszkadzać” wspólny dla obu urządzeń
+- Sterowanie muzyką z zegarka
+- Tarcze, kafelki i ustawienia zegarka zmieniane z telefonu, z kopią zapasową
+- Kroki, tętno i treningi z zegarka zapisywane w Health Connect
